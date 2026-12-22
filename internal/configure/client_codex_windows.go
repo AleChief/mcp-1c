@@ -75,6 +75,11 @@ func windowsFileOwnerAndDACL(file *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// SetSecurityInfo always adds this flag. It says how the list was written and
+	// grants nothing, so equal permissions must not differ by it.
+	if err := descriptor.SetControl(windows.SE_DACL_AUTO_INHERITED, 0); err != nil {
+		return "", err
+	}
 	encoded := descriptor.String()
 	if encoded == "" {
 		return "", os.ErrPermission
