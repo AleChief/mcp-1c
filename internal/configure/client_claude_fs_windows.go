@@ -115,6 +115,8 @@ func (stage *claudeStage) copyACL(previous claudeFileMetadata) error {
 	}
 	result, err := windowsFileOwnerAndDACL(stage.file)
 	if err != nil || claudeFileMetadata(result) != previous {
+		println("PREV", string(previous))
+		println("GOT ", result)
 		return errors.Join(os.ErrPermission, err)
 	}
 	return nil
