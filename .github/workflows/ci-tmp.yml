@@ -18,13 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - if: runner.os == 'Linux'
         run: |
-          f=$(git diff --name-only --diff-filter=AM HEAD~2 -- '*.go'); [ -z "$f" ] || { echo "$f"; test -z "$(gofmt -l $f)"; }
+          f=$(git diff --name-only --diff-filter=AM e9f56d2 -- '*.go'); [ -z "$f" ] || { echo "$f"; test -z "$(gofmt -l $f)"; }
       - run: go vet ./...
       - if: matrix.race == ''
         run: go test ./...
