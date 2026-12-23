@@ -39,6 +39,9 @@ type MetadataProperty struct {
 type MetadataAttribute struct {
 	Name  string   `json:"name"`
 	Types []string `json:"types"`
+
+	// AddressingDimension is set only for the addressing attributes of a task.
+	AddressingDimension string `json:"addressing_dimension,omitempty"`
 }
 type MetadataTablePart struct {
 	Name       string              `json:"name"`
@@ -61,6 +64,12 @@ type MetadataHTTPMethod struct {
 type MetadataOperation struct {
 	Name      string `json:"name"`
 	Procedure string `json:"procedure"`
+}
+
+// MetadataColumn is a document journal column and the document fields it shows.
+type MetadataColumn struct {
+	Name       string   `json:"name"`
+	References []string `json:"references"`
 }
 type MetadataSummary struct {
 	Selection       MetadataSelection        `json:"selection"`
@@ -88,6 +97,11 @@ type MetadataSummary struct {
 	ExchangeContent *MetadataExchangeContent `json:"exchange_content,omitempty"`
 	URLTemplates    []MetadataURLTemplate    `json:"url_templates,omitempty"`
 	Operations      []MetadataOperation      `json:"operations,omitempty"`
+
+	AddressingAttributes        []MetadataAttribute `json:"addressing_attributes,omitempty"`
+	AccountingFlags             []MetadataAttribute `json:"accounting_flags,omitempty"`
+	ExtDimensionAccountingFlags []MetadataAttribute `json:"ext_dimension_accounting_flags,omitempty"`
+	Columns                     []MetadataColumn    `json:"columns,omitempty"`
 }
 
 var (
@@ -610,6 +624,27 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 				result.Dimensions = append(result.Dimensions, summaryAttribute(c))
 			case "Resource":
 				result.Resources = append(result.Resources, summaryAttribute(c))
+			case "AddressingAttribute", "AccountingFlag", "ExtDimensionAccountingFlag", "Column":
+				if c.child("Properties").value("Name") == "" {
+					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+					continue
+				}
+				switch c.name {
+				case "AddressingAttribute":
+					attribute := summaryAttribute(c)
+					attribute.AddressingDimension = c.child("Properties").value("AddressingDimension")
+					result.AddressingAttributes = append(result.AddressingAttributes, attribute)
+				case "AccountingFlag":
+					result.AccountingFlags = append(result.AccountingFlags, summaryAttribute(c))
+				case "ExtDimensionAccountingFlag":
+					result.ExtDimensionAccountingFlags = append(result.ExtDimensionAccountingFlags, summaryAttribute(c))
+				case "Column":
+					column, unsupported := summaryColumn(c)
+					result.Columns = append(result.Columns, column)
+					if unsupported {
+						result.Warnings = append(result.Warnings, "unsupported Column property: References")
+					}
+				}
 			case "EnumValue":
 				var synonym xmlLocalizedString
 				if s := c.child("Properties").child("Synonym"); s != nil {
@@ -697,6 +732,20 @@ func summaryQualifierKnown(n *summaryXML) bool {
 func summaryAttribute(n *summaryXML) MetadataAttribute {
 	p := n.child("Properties")
 	return MetadataAttribute{Name: p.value("Name"), Types: summaryTypes(p.child("Type"))}
+}
+
+// summaryColumn reads a document journal column and the document fields it shows.
+// It also reports whether some of its references could not be read.
+func summaryColumn(n *summaryXML) (MetadataColumn, bool) {
+	p := n.child("Properties")
+	column := MetadataColumn{Name: p.value("Name"), References: []string{}}
+	references := p.child("References")
+	if references == nil {
+		return column, false
+	}
+	values, unsupported := summaryList(references, "Item", "")
+	column.References = append(column.References, values...)
+	return column, unsupported
 }
 func summaryTypes(typ *summaryXML) []string {
 	types := []string{}
