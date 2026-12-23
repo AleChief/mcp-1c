@@ -1,0 +1,57 @@
+name: ci-tmp
+on:
+  push:
+    branches: ["ci/**"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        race: [""]
+        include:
+          - {os: ubuntu-latest, race: "race"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: runner.os == 'Linux'
+        run: |
+          f=$(git diff --name-only --diff-filter=AM HEAD~2 -- '*.go'); [ -z "$f" ] || { echo "$f"; test -z "$(gofmt -l $f)"; }
+      - run: go vet ./...
+      - if: matrix.race == ''
+        run: go test ./...
+      - if: matrix.race != ''
+        run: go test -race ./dump/... ./tools/... ./server/...
+
+  narrow-skip:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: the held file still skips
+        shell: pwsh
+        run: |
+          go test ./dump ./internal/configure -count=1 -v -run 'TestSelectedSourceRejectsReplacementAfterInspection|TestManualLostReplyRequiresSameMarkedInstance|TestPrepareDumpCacheCancellationAtPublication'
+          exit $LASTEXITCODE
+      - name: a missing source must fail
+        shell: pwsh
+        run: |
+          (Get-Content -Raw dump/open_index_test.go).Replace('os.Rename(dir, filepath.Join(parent, "previous"))', 'os.Rename(dir+"-missing", filepath.Join(parent, "previous"))') | Set-Content -NoNewline dump/open_index_test.go
+          (Get-Content -Raw internal/configure/manual_handoff_test.go).Replace('os.Rename(path, path+".before")', 'os.Rename(path+".missing", path+".before")') | Set-Content -NoNewline internal/configure/manual_handoff_test.go
+          git diff --stat
+          go test ./dump -count=1 -v -run TestSelectedSourceRejectsReplacementAfterInspection; $a = $LASTEXITCODE
+          go test ./internal/configure -count=1 -v -run TestManualLostReplyRequiresSameMarkedInstance; $b = $LASTEXITCODE
+          "codes $a $b"
+          if ($a -eq 0 -or $b -eq 0) { exit 1 }
+          exit 0
