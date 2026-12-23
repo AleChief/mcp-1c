@@ -63,6 +63,7 @@ func (b *Bridge) PairingCode() (string, time.Time, error) {
 			return "", time.Time{}, err
 		}
 	}
+	lastDeadline = b.pairingExpires
 	return b.pairing, b.pairingExpires, nil
 }
 

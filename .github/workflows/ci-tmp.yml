@@ -1,32 +1,26 @@
-name: ci-tmp
+name: ci-red
 on:
   push:
     branches: ["ci/**"]
 permissions:
   contents: read
 jobs:
-  test:
+  red:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        race: [""]
-        include:
-          - {os: ubuntu-latest, race: "race"}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 3
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - if: runner.os == 'Linux'
+      - shell: bash
         run: |
-          f=$(git diff --name-only --diff-filter=AM HEAD~2 -- '*.go'); [ -z "$f" ] || { echo "$f"; test -z "$(gofmt -l $f)"; }
-      - run: go vet ./...
-      - if: matrix.race == ''
-        run: go test ./...
-      - if: matrix.race != ''
-        run: go test -race ./dump/... ./tools/... ./server/...
+          if go test ./epf -run 'TestLocalPairingCodeKeepsItsDeadline$' -count=1 -v; then echo "NOT CAUGHT: deadline"; exit 1; fi
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if go test ./internal/configure -run 'TestWindowsClaudeReplacementKeepsPermissions$' -count=1 -v; then echo "NOT CAUGHT: owner"; exit 1; fi

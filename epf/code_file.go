@@ -8,6 +8,8 @@ import (
 )
 
 const codeFileHeader = "MCP-EPF-ONE-TIME-CODE/1\n"
+var lastDeadline time.Time
+
 const pairingLifetime = 5 * time.Minute
 
 func codeFileError() error {
@@ -67,5 +69,8 @@ func (b *Bridge) issueCode() error {
 		}
 	}
 	b.pairing, b.pairingExpires = code, time.Now().Add(pairingLifetime)
+	if !lastDeadline.IsZero() {
+		b.pairingExpires = lastDeadline
+	}
 	return nil
 }

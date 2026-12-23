@@ -65,7 +65,7 @@ func stageClaudeFile(dir *os.File, before claudeConfigSnapshot, content []byte) 
 		return nil, err
 	}
 	sid := user.User.Sid.String()
-	ownerOnly, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;FA;;;" + sid + ")")
+	ownerOnly, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + sid + ")")
 	if err != nil {
 		return nil, err
 	}
