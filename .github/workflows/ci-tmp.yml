@@ -1,0 +1,47 @@
+name: ci-tmp
+on:
+  push:
+    branches: ["ci/**"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        race: [""]
+        include:
+          - {os: ubuntu-latest, race: "race"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: runner.os == 'Linux'
+        run: |
+          f=$(git diff --name-only --diff-filter=AM HEAD~2 -- '*.go'); [ -z "$f" ] || { echo "$f"; test -z "$(gofmt -l $f)"; }
+      - run: go vet ./...
+      - if: matrix.race == ''
+        run: go test ./...
+      - if: matrix.race != ''
+        run: go test -race ./dump/... ./tools/... ./server/...
+  red:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: without the fix the tests fail
+        run: |
+          sed -i 's/"Content", "Documents", "Use":/"Content":/' dump/metadata_summary.go
+          git diff --stat; git diff --quiet && exit 1
+          go test ./dump/ -run 'TestMetadataSummaryDocuments' >out.txt 2>&1 && { echo "NOT RED"; exit 1; }
+          grep -E '^\s*--- FAIL|^--- PASS|^FAIL' out.txt | head -20
