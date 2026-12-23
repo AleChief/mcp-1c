@@ -7,9 +7,9 @@ permissions:
 jobs:
   red:
     strategy:
-      fail-fast: false
+      fail-fast: false # probe 2
       matrix:
-        ref: [d619c76, a269181]
+        ref: [0eea105, 2df78e4, a269181]
         mutant: ["no", "yes"]
     runs-on: windows-latest
     timeout-minutes: 15
