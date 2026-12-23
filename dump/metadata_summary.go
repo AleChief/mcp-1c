@@ -28,6 +28,8 @@ type MetadataSelection struct {
 	PredefinedLimit        *int   `json:"predefined_limit,omitempty"`
 	ExchangeContentOffset  *int   `json:"exchange_content_offset,omitempty"`
 	ExchangeContentLimit   *int   `json:"exchange_content_limit,omitempty"`
+	CommonContentOffset    *int   `json:"common_content_offset,omitempty"`
+	CommonContentLimit     *int   `json:"common_content_limit,omitempty"`
 }
 type MetadataSource struct {
 	Kind   string `json:"kind"`
@@ -86,6 +88,7 @@ type MetadataSummary struct {
 	ReferenceLists         map[string][]string      `json:"reference_lists,omitempty"`
 	TypeProperties         map[string][]string      `json:"type_properties,omitempty"`
 	Content                []string                 `json:"content,omitempty"`
+	CommonContent          *MetadataCommonContent   `json:"common_content,omitempty"`
 	Children               []string                 `json:"children,omitempty"`
 	Sources                []MetadataSource         `json:"sources"`
 	Warnings               []string                 `json:"warnings,omitempty"`
@@ -406,6 +409,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if err := validatePredefinedSelection(sel); err != nil {
 		return result, err
 	}
+	if err := validateCommonContentSelection(sel); err != nil {
+		return result, err
+	}
 	if dir == "" {
 		return result, errMetadataSource
 	}
@@ -504,6 +510,12 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	result.Name = props.value("Name")
 	for _, p := range props.children {
 		if p.name == "Name" {
+			continue
+		}
+		if kind == "CommonAttribute" && p.name == "Content" {
+			if err := readSummaryCommonContent(ctx, p, sel, &result); err != nil {
+				return result, err
+			}
 			continue
 		}
 		if len(p.children) == 0 {
