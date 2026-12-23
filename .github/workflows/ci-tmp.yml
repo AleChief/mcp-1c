@@ -57,5 +57,7 @@ jobs:
           }
           G
           if [ "${{ matrix.ref }}" = a269181 ]; then echo 'var restore = restoreProcessOwner'; else echo 'var restore func(*testing.T)'; fi >> internal/configure/zz_owner_windows_test.go
-          go test ./internal/configure -run 'TestZZOwner$' -count=1 -v
-      - run: go test ./internal/configure -run 'TestWindowsClaudeReplacementKeepsPermissions$' -count=1 -v
+      - shell: pwsh
+        run: go test ./internal/configure -run 'TestZZOwner$' -count=1 -v
+      - shell: pwsh
+        run: go test ./internal/configure -run 'TestWindowsClaudeReplacementKeepsPermissions$' -count=1 -v
