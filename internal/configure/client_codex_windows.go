@@ -90,12 +90,12 @@ func windowsFileOwnerAndDACL(file *os.File) (string, error) {
 	}
 	// Windows may also return the group and the auto-inherited flag, which SetSecurityInfo
 	// adds by itself. Neither grants anything, so equal permissions must not differ by them.
+	_ = control
 	compared, err := windows.NewSecurityDescriptor()
 	if err != nil {
 		return "", err
 	}
-	if err := errors.Join(compared.SetOwner(owner, false), compared.SetDACL(dacl, true, false),
-		compared.SetControl(windows.SE_DACL_PROTECTED, control&windows.SE_DACL_PROTECTED)); err != nil {
+	if err := errors.Join(compared.SetOwner(owner, false), compared.SetDACL(dacl, true, false)); err != nil {
 		return "", err
 	}
 	encoded := compared.String()
