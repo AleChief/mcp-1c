@@ -1,0 +1,61 @@
+name: ci-red
+on:
+  push:
+    branches: ["ci/**"]
+permissions:
+  contents: read
+jobs:
+  red:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [d619c76, a269181]
+        mutant: ["no", "yes"]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: git checkout -q ${{ matrix.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: matrix.mutant == 'yes'
+        run: |
+          sed -i 's/"O:" + sid + "D:P(/"D:P(/' internal/configure/client_claude_fs_windows.go
+          git diff --stat; git diff --quiet && exit 1 || true
+      - run: |
+          cat > internal/configure/zz_owner_windows_test.go <<'G'
+          package configure
+
+          import (
+          	"os"
+          	"path/filepath"
+          	"testing"
+
+          	"golang.org/x/sys/windows"
+          )
+
+          func TestZZOwner(t *testing.T) {
+          	if f, ok := any(restore).(func(*testing.T)); ok && f != nil {
+          		f(t)
+          	}
+          	p := filepath.Join(t.TempDir(), "x")
+          	if err := os.WriteFile(p, nil, 0600); err != nil {
+          		t.Fatal(err)
+          	}
+          	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+          	if err != nil {
+          		t.Fatal(err)
+          	}
+          	owner, _, _ := sd.Owner()
+          	user, _ := windows.GetCurrentProcessToken().GetTokenUser()
+          	t.Logf("NEW FILE OWNER %s, USER %s", owner, user.User.Sid)
+          }
+          G
+          if [ "${{ matrix.ref }}" = a269181 ]; then echo 'var restore = restoreProcessOwner'; else echo 'var restore func(*testing.T)'; fi >> internal/configure/zz_owner_windows_test.go
+          go test ./internal/configure -run 'TestZZOwner$' -count=1 -v
+      - run: go test ./internal/configure -run 'TestWindowsClaudeReplacementKeepsPermissions$' -count=1 -v
