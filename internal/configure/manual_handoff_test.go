@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,9 +43,22 @@ func TestManualOwnerInfoDoesNotStopOwner(t *testing.T) {
 	}
 }
 
+// protectTestDir gives a directory the permissions that the program sets on its own one.
+// Windows tests replace it: there t.TempDir inherits access for Administrators.
+var protectTestDir = func(dir string) error { return os.Chmod(dir, 0700) }
+
+func privateTestDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := protectTestDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func manualReopenTestOwner(t *testing.T) (dir string, lock *os.File, e *editor) {
 	t.Helper()
-	dir = t.TempDir()
+	dir = privateTestDir(t)
 	lock, err := profile.LockInstance(dir)
 	if err != nil || lock == nil {
 		t.Fatalf("acquire test owner: %v", err)
@@ -286,10 +300,7 @@ func TestManualVersionOrder(t *testing.T) {
 }
 
 func TestManualHandoffChecksGenerationAndWorkBeforeWritingMarker(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	dir := privateTestDir(t)
 	lock, err := profile.LockInstance(dir)
 	if err != nil || lock == nil {
 		t.Fatalf("acquire test owner: %v", err)
@@ -333,7 +344,7 @@ func TestManualHandoffChecksGenerationAndWorkBeforeWritingMarker(t *testing.T) {
 func TestManualLostReplyRequiresSameMarkedInstance(t *testing.T) {
 	for _, state := range []string{"before marker", "after marker", "successor stopped", "replaced file"} {
 		t.Run(state, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := privateTestDir(t)
 			owner, err := profile.LockInstance(dir)
 			if err != nil || owner == nil {
 				t.Fatalf("acquire test owner: %v", err)
@@ -357,6 +368,9 @@ func TestManualLostReplyRequiresSameMarkedInstance(t *testing.T) {
 			if state == "replaced file" {
 				path := filepath.Join(dir, profile.InstanceLockFile)
 				if err := os.Rename(path, path+".before"); err != nil {
+					if runtime.GOOS == "windows" {
+						t.Skipf("Windows does not let the observed lock file be replaced while it is open: %v", err)
+					}
 					t.Fatal(err)
 				}
 			}
