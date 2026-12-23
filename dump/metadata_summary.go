@@ -86,6 +86,7 @@ type MetadataSummary struct {
 	Warnings        []string                 `json:"warnings,omitempty"`
 	Predefined      *MetadataPredefined      `json:"predefined,omitempty"`
 	ExchangeContent *MetadataExchangeContent `json:"exchange_content,omitempty"`
+	Schedule        *MetadataSchedule        `json:"schedule,omitempty"`
 	URLTemplates    []MetadataURLTemplate    `json:"url_templates,omitempty"`
 	Operations      []MetadataOperation      `json:"operations,omitempty"`
 }
@@ -110,6 +111,8 @@ type summaryXML struct {
 	xsiType         *string
 	predefined      *summarySidecarSource
 	exchangeContent *summarySidecarSource
+	schedule        *summarySidecarSource
+	attrs           []xml.Attr // kept only for the two levels below a JobSchedule root
 }
 
 func (n *summaryXML) child(name string) *summaryXML {
@@ -212,6 +215,9 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 				}
 			}
 			parent := stack[len(stack)-1]
+			if (len(stack) == 2 || len(stack) == 3) && stack[1].name == "JobSchedule" {
+				n.attrs = t.Attr
+			}
 			if parent.name == "Properties" || n.name == "Properties" || n.name == "ChildObjects" {
 				if parent.singletonNames == nil {
 					parent.singletonNames = map[string]bool{}
@@ -486,6 +492,11 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	}
 	if kind == "ExchangePlan" {
 		if err := readSummaryExchangeContent(ctx, root, source, obj.exchangeContent, sel, &result); err != nil {
+			return result, err
+		}
+	}
+	if kind == "ScheduledJob" {
+		if err := readSummarySchedule(ctx, root, source, obj.schedule, &result); err != nil {
 			return result, err
 		}
 	}
@@ -853,6 +864,17 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 				return nil, MetadataSource{}, errMetadataMatch
 			}
 			selected.exchangeContent = &summarySidecarSource{doc: doc, source: current}
+			continue
+		}
+		if i > 0 && len(primary) == 1 && selected != nil && kind == "ScheduledJob" &&
+			SameName(filepath.Base(rel), "Schedule.xml") &&
+			filepath.Dir(filepath.Dir(filepath.Dir(rel))) == filepath.Dir(primary[0]) &&
+			SameName(filepath.Base(filepath.Dir(filepath.Dir(rel))), strings.TrimSuffix(filepath.Base(primary[0]), filepath.Ext(primary[0]))) &&
+			scheduleRootMatches(doc) {
+			if selectedOutsideText || doc.outsideText || selected.schedule != nil {
+				return nil, MetadataSource{}, errMetadataMatch
+			}
+			selected.schedule = &summarySidecarSource{doc: doc, source: current}
 			continue
 		}
 		object, err := summaryObject(doc, kind)
