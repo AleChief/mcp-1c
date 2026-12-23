@@ -1,0 +1,32 @@
+name: ci-tmp
+on:
+  push:
+    branches: ["ci/reserve-names"]
+permissions:
+  contents: read
+jobs:
+  names:
+    name: names ${{ matrix.v }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [with, without]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - if: matrix.v == 'with'
+        run: go test ./dump -run '^TestGenerationAbandonedReserveCleanupChecksShapeAndIdentity$' -count=100
+      - if: matrix.v == 'without'
+        run: |
+          git checkout HEAD~2 -- dump/generation_reap_test.go
+          go test ./dump -run '^TestGenerationAbandonedReserveCleanupChecksShapeAndIdentity$' -count=100 > out.txt 2>&1 && { echo "NOT RED"; exit 1; }
+          grep -c "^--- FAIL" out.txt; grep "_test.go" out.txt | sort | cut -c1-60 | uniq -c
