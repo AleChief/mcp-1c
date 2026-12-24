@@ -39,8 +39,17 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: new tests without the fix
+      - name: without the whole word rule
         run: |
-          git checkout origin/main -- dump/index.go
+          git checkout -- dump
+          sed -i 's/if words\[token\] {/if false \&\& words[token] {/' dump/smart_lines.go
+          test -n "$(git diff)"
           go test ./dump -run '^(TestSearchSmartShowsWholeWordLine|TestSearchSmartStillSelectsByWholeWord)$' 2>&1 | tee red.txt || true
-          grep -q -- '--- FAIL' red.txt
+          grep -q -- '--- FAIL: TestSearchSmartShowsWholeWordLine/longer_name_earlier' red.txt
+      - name: without the sign rule
+        run: |
+          git checkout -- dump
+          sed -i 's/if signs\[token\] {/if false \&\& signs[token] {/' dump/smart_lines.go
+          test -n "$(git diff)"
+          go test ./dump -run '^(TestSearchSmartShowsWholeWordLine|TestSearchSmartStillSelectsByWholeWord)$' 2>&1 | tee red.txt || true
+          grep -q -- '--- FAIL: TestSearchSmartShowsWholeWordLine/sign_without_the_word' red.txt
