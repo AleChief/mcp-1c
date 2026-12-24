@@ -53,3 +53,10 @@ jobs:
           test -n "$(git diff)"
           go test ./dump -run '^(TestSearchSmartShowsWholeWordLine|TestSearchSmartStillSelectsByWholeWord)$' 2>&1 | tee red.txt || true
           grep -q -- '--- FAIL: TestSearchSmartShowsWholeWordLine/sign_without_the_word' red.txt
+      - name: without the longer name rule
+        run: |
+          git checkout -- dump
+          sed -i 's/} else if !standsApart(lower, token) {/} else if false \&\& !standsApart(lower, token) {/' dump/smart_lines.go
+          test -n "$(git diff)"
+          go test ./dump -run '^(TestSearchSmartShowsWholeWordLine|TestSearchSmartStillSelectsByWholeWord)$' 2>&1 | tee red.txt || true
+          grep -q -- '--- FAIL: TestSearchSmartShowsWholeWordLine/directive_inside_a_longer_one' red.txt
