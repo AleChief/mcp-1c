@@ -45,7 +45,7 @@ jobs:
           sed -i 's/if words\[token\] {/if false \&\& words[token] {/' dump/smart_lines.go
           test -n "$(git diff)"
           go test ./dump -run '^(TestSearchSmartShowsWholeWordLine|TestSearchSmartStillSelectsByWholeWord)$' 2>&1 | tee red.txt || true
-          grep -q -- '--- FAIL: TestSearchSmartShowsWholeWordLine/longer_name_earlier' red.txt
+          grep -q -- '--- FAIL: TestSearchSmartShowsWholeWordLine/word_inside_a_dotted_name' red.txt
       - name: without the sign rule
         run: |
           git checkout -- dump
