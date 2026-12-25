@@ -24,7 +24,8 @@ func AnalyzeSubsystemsTool() *mcp.Tool {
 		Title:       "Анализ топологии подсистем",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Анализ распределения объектов конфигурации 1С по подсистемам. " +
-			"action=orphans: объекты вне подсистем. Универсум охватывает ВЕСЬ набор видов верхнего уровня, пригодных для состава подсистемы: прикладные (справочники, документы, регистры, отчёты, обработки, планы, бизнес-процессы, задачи, перечисления) и служебные (константы, общие модули, общие формы, команды и группы команд, общие макеты и картинки, роли, определяемые типы, HTTP и web сервисы, пакеты XDTO, параметры сеанса, регламентные задания, функциональные опции и их параметры, подписки на события, журналы документов, хранилища настроек, стили и элементы стиля, критерии отбора, последовательности, общие реквизиты, нумераторы, WS ссылки, внешние источники данных), кроме самого контейнера (подсистемы) и языков (язык не входит в состав подсистемы). " +
+			"action=orphans: объекты вне подсистем. В заголовке указано число видимых объектов. Скрытые справочники присоединённых файлов вне подсистем подсчитываются отдельно, каждый один раз. " +
+			"Проверяются виды объектов верхнего уровня, которые могут входить в состав подсистемы: прикладные (справочники, документы, регистры, отчёты, обработки, планы, бизнес-процессы, задачи, перечисления) и служебные (константы, общие модули, общие формы, команды и группы команд, общие макеты и картинки, роли, определяемые типы, HTTP и web сервисы, пакеты XDTO, параметры сеанса, регламентные задания, функциональные опции и их параметры, подписки на события, журналы документов, хранилища настроек, стили и элементы стиля, критерии отбора, последовательности, общие реквизиты, нумераторы, WS ссылки, внешние источники данных), кроме самого контейнера (подсистемы) и языков (язык не входит в состав подсистемы). " +
 			"action=containing: список подсистем, содержащих указанный объект (параметр object, полное имя вида Документ.РеализацияТоваровУслуг или короткое РеализацияТоваровУслуг). " +
 			"action=intersections: объекты, входящие сразу в несколько подсистем (при cross_branch_only=true остаются только пересечения между разными корневыми подсистемами). " +
 			"Используй для аудита архитектуры: найти неучтённые объекты, понять к каким подсистемам относится объект, выявить дублирование между ветвями.",
@@ -297,25 +298,29 @@ func writeForestWarnings(b *strings.Builder, forest onec.SubsystemForest) {
 		diagnosticCauses(forest.Warnings))
 }
 
-// computeOrphans lists objects that belong to no subsystem. The universe is
+// orphanObjects lists objects that belong to no subsystem and counts hidden catalogs. The universe is
 // forest.AllObjects: the full set of top-level, Состав-eligible metadata kinds the
 // source enumerates (applied kinds PLUS service kinds like common modules, roles,
 // constants and defined types), not applied kinds only. Noise objects (auto-generated
-// attachments) are filtered out via the shared isNoise so they are never flagged.
-// Output uses ASCII list markers, sorted, no тире.
-func computeOrphans(forest onec.SubsystemForest) string {
+// attachments) are filtered out via the shared isNoise.
+func orphanObjects(forest onec.SubsystemForest) ([]string, int) {
 	membership := flattenForest(forest)
 
 	seen := make(map[string]bool)
 	var orphans []string
+	hidden := 0
 	for _, obj := range forest.AllObjects {
-		if isNoise(obj) || seen[obj] {
+		if seen[obj] {
 			continue
 		}
 		if _, contained := membership[obj]; contained {
 			continue
 		}
 		seen[obj] = true
+		if isNoise(obj) {
+			hidden++
+			continue
+		}
 		orphans = append(orphans, obj)
 	}
 	// Intentional UTF-8 byte-order sort (not linguistic collation): this output is
@@ -323,10 +328,15 @@ func computeOrphans(forest onec.SubsystemForest) string {
 	// linguistic Ё/ё-folding order is deliberately NOT applied (and would pull in
 	// a golang.org/x/text/collate dependency we do not want here).
 	sort.Strings(orphans)
+	return orphans, hidden
+}
 
+func computeOrphans(forest onec.SubsystemForest) string {
+	orphans, hiddenCatalogs := orphanObjects(forest)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Объекты вне подсистем (%d)\n\n", len(orphans))
 	writeForestWarnings(&b, forest)
+	writeHiddenCatalogs(&b, hiddenCatalogs)
 	if len(forest.AllObjects) == 0 {
 		// Distinguish an empty or unavailable universe from genuine full coverage:
 		// with no applicable objects at all, "everything is distributed" would be a
@@ -334,7 +344,7 @@ func computeOrphans(forest onec.SubsystemForest) string {
 		b.WriteString("Универсум применимых объектов пуст или недоступен.\n")
 		return b.String()
 	}
-	if len(orphans) == 0 {
+	if len(orphans) == 0 && hiddenCatalogs == 0 {
 		b.WriteString("Все применимые объекты распределены по подсистемам.\n")
 		return b.String()
 	}

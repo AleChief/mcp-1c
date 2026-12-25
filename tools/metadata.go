@@ -86,14 +86,15 @@ func MetadataTool() *mcp.Tool {
 		Title:       "Дерево метаданных конфигурации",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: metadataSourceHint + " " +
-			"get_metadata_tree без filter показывает категории и количество объектов в базе, с filter перечисляет объекты выбранной категории. " +
+			"get_metadata_tree без filter показывает категории и количество видимых объектов, с filter перечисляет объекты выбранной категории. " +
+			"В сводке и в списке справочников число скрытых справочников присоединённых файлов указано отдельно, если они есть. " +
 			"Имена объектов из результата используются в get_object_structure и в запросах.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"filter": {
 					"type": "string",
-					"description": "Ключ категории, например Справочники, Документы, Перечисления, Обработки, Отчеты, РегистрыСведений, РегистрыНакопления или ОбщиеМодули. Точное совпадение имеет приоритет. Можно указать название вида (Справочник, Catalog, Catalogs) или заголовок (Регистры сведений), если совпадение однозначно. Без filter возвращаются названия категорий и количество объектов."
+					"description": "Ключ категории, например Справочники, Документы, Перечисления, Обработки, Отчеты, РегистрыСведений, РегистрыНакопления или ОбщиеМодули. Точное совпадение имеет приоритет. Можно указать название вида (Справочник, Catalog, Catalogs) или заголовок (Регистры сведений), если совпадение однозначно. Без filter возвращаются названия категорий и количество видимых объектов."
 				}
 			}
 		}`),
@@ -140,11 +141,11 @@ func isNoise(fullName string) bool {
 	return ok && slices.Contains(noiseKinds, kind) && hasNoiseSuffix(name)
 }
 
-// filterNoise removes auto-generated attached-files catalogs from the metadata tree.
-func filterNoise(tree map[string][]string) {
+// filterNoise removes auto-generated attached-files catalogs and returns the number removed.
+func filterNoise(tree map[string][]string) int {
 	items, ok := tree[noiseCategory]
 	if !ok {
-		return
+		return 0
 	}
 	filtered := items[:0]
 	for _, name := range items {
@@ -153,6 +154,7 @@ func filterNoise(tree map[string][]string) {
 		}
 	}
 	tree[noiseCategory] = filtered
+	return len(items) - len(filtered)
 }
 
 // NewMetadataHandler returns a ToolHandler that fetches the metadata tree from 1C.
@@ -188,9 +190,7 @@ func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
 			delete(tree, key)
 		}
 
-		catalogsBeforeFilter := len(tree[noiseCategory])
-		filterNoise(tree)
-		noiseFiltered := len(tree[noiseCategory]) < catalogsBeforeFilter
+		hiddenCatalogs := filterNoise(tree)
 
 		if input.Filter != "" {
 			filtered := make(map[string][]string)
@@ -198,11 +198,14 @@ func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
 			if items, ok := tree[filter]; ok {
 				filtered[filter] = items
 			}
-			return textResult(formatMetadataTree(filtered, warnings, filter, noiseFiltered)), nil
+			if filter != noiseCategory {
+				hiddenCatalogs = 0
+			}
+			return textResult(formatMetadataTree(filtered, warnings, filter, hiddenCatalogs)), nil
 		}
 
 		// Without filter — return only category names and counts.
-		return textResult(formatMetadataSummary(tree, warnings, noiseFiltered)), nil
+		return textResult(formatMetadataSummary(tree, warnings, hiddenCatalogs)), nil
 	})
 }
 
@@ -296,14 +299,21 @@ const emptyKeysNotice = "В ответе 1С есть ключи, но объе�
 
 const filteredCatalogsNotice = "1С вернула справочники, но после исключения справочников присоединённых файлов объектов для показа нет.\n"
 
+func writeHiddenCatalogs(b *strings.Builder, count int) {
+	if count > 0 {
+		fmt.Fprintf(b, "Скрыто справочников присоединённых файлов: %d\n\n", count)
+	}
+}
+
 // formatMetadataTree formats the metadata tree as markdown text.
 //
 // warnings carries the collections 1C could not read; it is rendered right under
 // the header so a partial tree cannot be read as a complete one.
-func formatMetadataTree(tree map[string][]string, warnings []string, filter string, noiseFiltered bool) string {
+func formatMetadataTree(tree map[string][]string, warnings []string, filter string, hiddenCatalogs int) string {
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С\n\n")
 	writeMetadataWarnings(&b, warnings)
+	writeHiddenCatalogs(&b, hiddenCatalogs)
 
 	// Track which keys have been rendered.
 	rendered := make(map[string]bool, len(metadataCategories))
@@ -351,7 +361,7 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 		switch {
 		case filter != "" && !filterPresent:
 			fmt.Fprintf(&b, emptyCategoryNotice, filter)
-		case filter == noiseCategory && noiseFiltered:
+		case filter == noiseCategory && hiddenCatalogs > 0:
 			b.WriteString(filteredCatalogsNotice)
 		case filter != "":
 			if !rendered[filter] {
@@ -360,7 +370,7 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 			fmt.Fprintf(&b, emptyKeyNotice, filter)
 		case len(tree) == 0:
 			b.WriteString(emptyTreeNotice)
-		case noiseFiltered:
+		case hiddenCatalogs > 0:
 			b.WriteString(filteredCatalogsNotice)
 		default:
 			b.WriteString(emptyKeysNotice)
@@ -372,10 +382,11 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 
 // formatMetadataSummary returns a compact summary: category names with object counts.
 // warnings carries the collections 1C could not read (see writeMetadataWarnings).
-func formatMetadataSummary(tree map[string][]string, warnings []string, noiseFiltered bool) string {
+func formatMetadataSummary(tree map[string][]string, warnings []string, hiddenCatalogs int) string {
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С (сводка)\n\n")
 	writeMetadataWarnings(&b, warnings)
+	writeHiddenCatalogs(&b, hiddenCatalogs)
 	// Unknown keys are counted first, because whether the invitation to call
 	// with a filter is worth printing depends on there being something to
 	// filter, and an answer with nothing in it must say so instead.
@@ -402,7 +413,7 @@ func formatMetadataSummary(tree map[string][]string, warnings []string, noiseFil
 		switch {
 		case len(tree) == 0:
 			b.WriteString(emptyTreeNotice)
-		case noiseFiltered:
+		case hiddenCatalogs > 0:
 			b.WriteString(filteredCatalogsNotice)
 		default:
 			b.WriteString(emptyKeysNotice)
