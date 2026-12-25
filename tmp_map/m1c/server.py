@@ -30,7 +30,7 @@ class Server:
         cache.mkdir(parents=True, exist_ok=True)
         self.args, self.cache = args, cache
         self.err = open(cache / "stderr.txt", "ab")
-        self.proc = subprocess.Popen([str(binary), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=clean_env(cache), cwd=str(cwd or cache))
+        self.proc = subprocess.Popen([str(binary), *args, "--cache-dir", str(cache)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=clean_env(cache), cwd=str(cwd or cache))
         self.lock = threading.Lock()
         self.waiting: dict[int, queue.Queue] = {}
         self.n = 0
