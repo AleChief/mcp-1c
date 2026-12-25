@@ -1,0 +1,51 @@
+name: ci-tmp
+on:
+  push:
+    branches: ["ci/**"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        race: [""]
+        include:
+          - {os: ubuntu-latest, race: "race"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: runner.os == 'Linux'
+        run: |
+          f=$(git diff --name-only --diff-filter=AM origin/main... -- '*.go'); [ -z "$f" ] || { echo "$f"; test -z "$(gofmt -l $f)"; }
+      - run: go vet ./...
+      - if: matrix.race == ''
+        run: go test ./...
+      - if: matrix.race != ''
+        run: go test -race ./dump/... ./tools/... ./server/...
+  red:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: the tests of this round pass, with the previous code they fail
+        run: |
+          go test ./dump ./prompts ./server ./tools -run '^(TestArgumentNamesAreExact|TestLocalArgumentsKeepTheirChecks|TestMetadataSummaryArgumentMessages)$' -count=1
+          git checkout a9273233dd108b2011d61328cd161718f757c163 -- dump/generation.go dump/generation_incremental.go dump/index.go dump/serve_generation.go dump/smart_lines.go prompts/prompts.go tools/event_subscriptions.go tools/form_patterns.go tools/help_add.go tools/image_grid.go tools/local_files.go tools/metadata_summary.go tools/schema_registration.go
+          true
+          sed -i 's/, schemaArguments(MetadataSummaryTool()), &sel/, \&sel/' tools/subsystem_content_page_test.go
+          go vet ./dump ./prompts ./server ./tools
+          go test ./dump ./prompts ./server ./tools -run '^(TestArgumentNamesAreExact|TestLocalArgumentsKeepTheirChecks|TestMetadataSummaryArgumentMessages)$' -count=1 > red.txt 2>&1 && exit 1
+          grep -E '^ *--- FAIL|_test.go:[0-9]+:' red.txt | head -60
+          grep -q -- '--- FAIL' red.txt
