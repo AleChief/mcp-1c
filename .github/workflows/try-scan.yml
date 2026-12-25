@@ -1,0 +1,76 @@
+name: Try release scan
+on:
+  push:
+    branches: [ci/stops-main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27.4", cache: true}
+      - run: go test ./cmd/mcp-1c/ -run 'Workflow'
+      - run: CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=v1.31.0" -o dist/mcp-1c-linux-amd64 ./cmd/mcp-1c/
+      - uses: actions/upload-artifact@v4
+        with: {name: build-linux-amd64, path: dist/, retention-days: 1}
+  scan:
+    needs: build
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      artifact: build-linux-amd64
+  publish:
+    needs: [build, scan]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo publish
+  same:
+    strategy:
+      fail-fast: false
+      matrix: {os: [ubuntu-latest, windows-latest]}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - shell: bash
+        env: {PYTHONUTF8: "1"}
+        run: |
+          python -m unittest discover -v tests/release_scan 2>&1 | tail -45
+          S=tests/release_scan/scan.py
+          python $S --release 1.30.1 --baseline no --out first > first.log || echo "code $?"
+          for n in 1 2 3; do
+            code=0; python $S --release 1.30.1 --baseline first/1.30.1/report.json --out same$n > same$n.log || code=$?
+            grep -E "^Версия|^По сравнению|отвалилось|Не прошло|Проверено|Кроме|^  (field|schema)|Нестаб" same$n.log || true; echo "код возврата $code"
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: "first-${{ matrix.os }}", path: first}
+  oldpython:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.9"}
+      - run: |
+          python -m unittest discover tests/release_scan
+          python tests/release_scan/scan.py --release 1.30.1 --baseline no --out py39 | head -3
+  # ответы 1.30.1 испорчены намеренно, код возврата показывает, что сделает выпуск
+  broken:
+    strategy:
+      fail-fast: false
+      matrix:
+        cases: ['param type required enum accepted', 'tool heading flat killed_once temp_killed', 'no_network no_network_broken scanner_bug', 'hung']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set +e
+          python3 tests/release_scan/scan.py --release 1.30.1 --baseline no --out first > first.txt 2>&1 || cat first.txt
+          for case in ${{ matrix.cases }}; do
+            rm -rf out; s=$(date +%s); python3 try/broken.py $case . > log.txt 2>&1; code=$?
+            echo "=== $case: код $code, $(( $(date +%s) - s )) с"
+            grep -vE '^ +(ошибка|мелочь|улучшение)!? ' log.txt | cut -c1-260 | head -30
+          done
+          exit 0
