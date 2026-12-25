@@ -137,7 +137,16 @@ type StatusError struct {
 	BodyBytes int
 	// Truncated — тело оказалось длиннее потолка чтения maxErrorBodyBytes.
 	Truncated bool
+	// ObjectNotFound marks the 404 the extension and the EPF give for an unknown
+	// object name. It is the only fact about the body that a client with
+	// WithPublicationScope reports, and only for the structure of a subsystem.
+	ObjectNotFound bool
 }
+
+const (
+	objectNotFoundDetail = "Object not found"
+	subsystemEndpoint    = "/object/Subsystem/"
+)
 
 // IsRedirectStatus сообщает, пошёл ли бы по такому коду net/http. Набор взят у
 // redirectBehavior (/usr/local/go/src/net/http/client.go), а не у диапазона 3xx,
@@ -359,8 +368,10 @@ func (e *TransportError) Unwrap() error { return e.Err }
 // errors.As по нему продолжают работать, и вызывающий внутри модуля ничего не
 // теряет.
 type DecodeError struct {
-	Endpoint string
-	Err      error
+	Endpoint         string
+	Err              error
+	Source           BaseSource
+	StartsWithMarkup bool
 }
 
 func (e *DecodeError) Error() string {
