@@ -1,0 +1,40 @@
+name: Try release scan more
+on:
+  push:
+    branches: [ci/stops-more]
+permissions:
+  contents: read
+jobs:
+  oldpython:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.9"}
+      - run: |
+          python --version
+          python -m unittest discover tests/release_scan
+          python tests/release_scan/scan.py --release 1.30.1 --baseline no --out py39 | grep -E "^Версия|^Проверено"
+  temp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set +e
+          python3 tests/release_scan/scan.py --release 1.30.1 --baseline no --out first > /dev/null
+          python3 try/broken.py temp_killed . > log.txt 2>&1; echo "=== temp_killed: код $?"
+          grep -vE '^ +(ошибка|мелочь|улучшение)!? ' log.txt | cut -c1-260 | head -30
+  starts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        n: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        env: {PYTHONUTF8: "1"}
+        run: |
+          PY=$(command -v python3 || command -v python); $PY try/starts.py m1c 1.30.1 300
