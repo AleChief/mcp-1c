@@ -1,0 +1,90 @@
+name: Scan r2
+on:
+  push:
+    branches: [ci/scan-r2]
+permissions:
+  contents: read
+jobs:
+  tests:
+    uses: ./.github/workflows/test.yml
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, py: "3.9"}
+          - {os: ubuntu-latest, py: "3.14"}
+          - {os: windows-latest, py: "3.14"}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.py }}"}
+      - run: python -m unittest discover tests/release_scan
+  builds:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: main, want: 1}
+          - {name: with-158, want: 0}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27.4", cache: true}
+      - shell: bash
+        run: |
+          set +e
+          git config user.email ci@example.invalid; git config user.name ci
+          [ ${{ matrix.name }} = main ] || git merge -q --no-edit origin/fix/subsystem-path-name || exit 1
+          CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=v1.31.0" -o mcp-1c ./cmd/mcp-1c/ || exit 1
+          python3 tests/release_scan/scan.py --binary ./mcp-1c --source . --baseline 1.30.1 --out scan > log.txt 2>&1; code=$?
+          echo "=== ${{ matrix.name }}: код $code"; grep -E "отвалилось|Не прошло|По сравнению|Проверено|^  (field|schema|  )" log.txt | cut -c1-240 | head -20
+          [ $code = ${{ matrix.want }} ]
+  repeats:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        env: {PYTHONUTF8: "1"}
+        run: |
+          for i in 1 2 3 4 5 6; do python tests/release_scan/scan.py --release 1.30.1 --baseline no --out r$i > log.txt 2>&1 || cut -c1-250 log.txt | tail -5; done
+          code=0; python tests/release_scan/scan.py --release 1.30.1 --baseline r1/1.30.1/report.json --out same > log.txt 2>&1 || code=$?
+          echo "=== сама с собой: код $code, ждали 0"; [ $code = 0 ] || cut -c1-250 log.txt | head -30
+          python - <<'P'
+          import glob, json
+          runs = [{c["id"]: c["status"] for c in json.load(open(f, encoding="utf-8"))["checks"]} for f in sorted(glob.glob("r*/1.30.1/report.json"))]
+          every = set().union(*runs)
+          odd = {i: [r.get(i) for r in runs] for i in every if len({r.get(i) for r in runs}) > 1}
+          print("ПОВТОРЫ", len(runs), "проверок", len(every), "разошлись", len(odd))
+          for i, v in sorted(odd.items()): print("РАЗНОЕ", i, v)
+          print("ОТДЕЛЬНЫЕ", {i: runs[0].get(i) for i in ("cache.crash", "cache.broken", "server.exit")})
+          P
+          exit $code
+  broken:
+    strategy:
+      fail-fast: false
+      matrix:
+        cases: ["killed_once:2 temp_killed:2", "blind:3 previous_once:1", "hung:2", "cache_once:1"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set +e
+          python3 tests/release_scan/scan.py --release 1.30.1 --baseline no --out first > first.txt 2>&1 || cat first.txt
+          bad=0
+          for x in ${{ matrix.cases }}; do case=${x%%:*}; want=${x#*:}
+            rm -rf out; s=$(date +%s); python3 try/broken.py $case . > log.txt 2>&1; code=$?
+            [ $code = $want ] || bad=1
+            echo "=== $case: код $code, ждали $want, $(( $(date +%s) - s )) с"
+            grep -vE '^ +(ошибка|мелочь|улучшение)!? ' log.txt | cut -c1-260 | head -30
+          done
+          exit $bad
