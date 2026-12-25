@@ -878,8 +878,8 @@ var dumpLegReasonText = map[dumpLegReason]string{
 		"формы читаются для прикладных видов (Document, Catalog и другие), а также для журнала " +
 		"документов, хранилища настроек, критерия отбора и общей формы под именами " +
 		strings.Join(dump.FormKindNames(), ", ") + ". Подходят английские и русские названия в единственном и множественном числе, регистр букв значения не имеет.",
-	dumpReasonNotFound: "формы этого объекта в выгрузке нет. Проверьте имя объекта и полноту " +
-		"выгрузки конфигурации, указанной в `--dump`.",
+	dumpReasonNotFound: "в выгрузке не найден файл Form.xml для формы этого объекта. Проверьте имя " +
+		"объекта и полноту выгрузки конфигурации, указанной в `--dump`.",
 	dumpReasonNotRegular: "файл формы в выгрузке не является обычным файлом и прочитан не был. " +
 		"Проверьте, что выгрузка не содержит ссылок вместо файлов.",
 	dumpReasonUnreadable: "прочитать форму из выгрузки не удалось. Проверьте права на каталог " +
@@ -1173,8 +1173,9 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 
 	for _, c := range info.Commands {
 		form.Commands = append(form.Commands, onec.FormCommand{
-			Name:   c.Name,
-			Action: c.Action,
+			Name:     c.Name,
+			Action:   c.Action,
+			CallType: c.CallType,
 		})
 	}
 
@@ -1323,7 +1324,11 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList, at
 	if len(f.Commands) > 0 {
 		b.WriteString("## Команды формы\n\n")
 		for _, c := range f.Commands {
-			fmt.Fprintf(&b, "- **%s** → %s\n", c.Name, c.Action)
+			fmt.Fprintf(&b, "- **%s** → %s", c.Name, c.Action)
+			if c.CallType != "" {
+				fmt.Fprintf(&b, " (callType: %s)", inlineCode(c.CallType))
+			}
+			b.WriteByte('\n')
 		}
 		b.WriteByte('\n')
 	}
