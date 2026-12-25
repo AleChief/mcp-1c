@@ -1,0 +1,27 @@
+name: Try release scan
+on:
+  push:
+    branches: [ci/stops-all]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27.4", cache: true}
+      - run: go test ./cmd/mcp-1c/ -run 'Workflow'
+      - run: CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=v1.31.0" -o dist/mcp-1c-linux-amd64 ./cmd/mcp-1c/
+      - uses: actions/upload-artifact@v4
+        with: {name: build-linux-amd64, path: dist/, retention-days: 1}
+  scan:
+    needs: build
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      artifact: build-linux-amd64
+  publish:
+    needs: [build, scan]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo publish
