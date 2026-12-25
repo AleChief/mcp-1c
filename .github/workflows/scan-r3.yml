@@ -1,0 +1,131 @@
+name: Scan r3
+on:
+  push:
+    branches: [ci/scan-r3]
+permissions:
+  contents: read
+jobs:
+  tests:
+    uses: ./.github/workflows/test.yml
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, py: "3.9"}
+          - {os: ubuntu-latest, py: "3.14"}
+          - {os: windows-latest, py: "3.14"}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.py }}"}
+      - run: python -m unittest discover tests/release_scan
+  builds:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: main, want: 0}
+          - {name: before-158, want: 1}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27.4", cache: true}
+      - shell: bash
+        run: |
+          set +e
+          git config user.email ci@example.invalid; git config user.name ci
+          src=.; [ ${{ matrix.name }} = main ] || { src=../before; git worktree add -q --detach $src 97f597904fca882ffd525a9b5f995adbe5920e67 || exit 1; }
+          (cd $src && CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=v1.31.0" -o "$GITHUB_WORKSPACE/mcp-1c" ./cmd/mcp-1c/) || exit 1
+          go test ./cmd/mcp-1c/ -run Workflow || exit 1
+          show() { grep -vE '^ +(ошибка|мелочь|улучшение)!? ' "$1" | cut -c1-260 | head -30; }
+          python3 tests/release_scan/scan.py --binary ./mcp-1c --source $src --baseline 1.30.1 --out scan > log.txt 2>&1; code=$?
+          echo "=== ${{ matrix.name }} против 1.30.1: код $code, ждали ${{ matrix.want }}"; show log.txt
+          bad=0; [ $code = ${{ matrix.want }} ] || bad=1
+          R=scan/1.31.0-local/report.json; cp $R with.json
+          python3 tests/release_scan/scan.py --binary ./mcp-1c --baseline with.json --out scan > log.txt 2>&1; code=$?
+          echo "=== без --source против отчёта с --source: код $code, ждали 0"; show log.txt; [ $code = 0 ] || bad=1
+          cp $R without.json
+          python3 tests/release_scan/scan.py --binary ./mcp-1c --source $src --baseline without.json --out scan > log.txt 2>&1; code=$?
+          echo "=== с --source против отчёта без него: код $code, ждали 0"; show log.txt; [ $code = 0 ] || bad=1
+          exit $bad
+  repeats:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        env: {PYTHONUTF8: "1"}
+        run: |
+          for i in 1 2 3 4 5; do python tests/release_scan/scan.py --release 1.30.1 --baseline no --out r$i > log.txt 2>&1 || cut -c1-250 log.txt | tail -5; done
+          code=0; python tests/release_scan/scan.py --release 1.30.1 --baseline r1/1.30.1/report.json --out same > log.txt 2>&1 || code=$?
+          echo "=== сама с собой: код $code, ждали 0"; [ $code = 0 ] || cut -c1-250 log.txt | head -30
+          python - <<'P'
+          import glob, json
+          runs = [{c["id"]: c["status"] for c in json.load(open(f, encoding="utf-8"))["checks"]} for f in sorted(glob.glob("r*/1.30.1/report.json"))]
+          every = set().union(*runs)
+          odd = {i: [r.get(i) for r in runs] for i in every if len({r.get(i) for r in runs}) > 1}
+          print("ПОВТОРЫ", len(runs), "проверок", len(every), "разошлись", len(odd))
+          for i, v in sorted(odd.items()): print("РАЗНОЕ", i, v)
+          P
+          exit $code
+  isolation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 try/listen.py --release 1.25.1 --baseline no --out old
+      - run: python3 try/listen.py --release 1.30.1 --baseline no --out new
+  readme:  # the commands of README, on this very commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27.4", cache: true}
+      - shell: bash
+        run: |
+          set +e
+          sha=$(git rev-parse HEAD); git clone -q --bare . ../origin.git; git -C ../origin.git update-ref refs/pull/123/head $sha; git remote set-url origin "$(cd ../origin.git && pwd)"
+          python3 - $sha > block.sh <<'P'
+          import re, sys
+          b = next(x for x in re.findall(r"```bash\n(.*?)```", open("tests/release_scan/README.md", encoding="utf-8").read(), re.S) if "worktree add" in x)
+          print(re.sub(r"sha=[0-9a-f]{40}.*", "sha=" + sys.argv[1], b))
+          P
+          cat block.sh; bad=0; report=tests/release_scan/results/$sha/0.0.0-local/summary.txt
+          bash block.sh > log.txt 2>&1; code=$?; echo "=== README: код $code, ждали 1"; tail -5 log.txt | cut -c1-200
+          [ $code = 1 ] && [ -s $report ] && [ ! -e ../mcp-1c-$sha ] || bad=1; ls -la $report; rm $report
+          git worktree add -q --detach ../mcp-1c-$sha $sha; echo правка >> ../mcp-1c-$sha/README.md; echo новый > ../mcp-1c-$sha/note.txt; before=$(cat ../mcp-1c-$sha/README.md ../mcp-1c-$sha/note.txt | sha256sum)
+          bash block.sh > log.txt 2>&1; code=$?; echo "=== папка занята: код $code, ждали 128"; tail -2 log.txt
+          [ $code = 128 ] && [ "$before" = "$(cat ../mcp-1c-$sha/README.md ../mcp-1c-$sha/note.txt | sha256sum)" ] && [ ! -e $report ] || bad=1
+          exit $bad
+  broken:
+    strategy:
+      fail-fast: false
+      matrix:
+        cases: ["killed_once:2 temp_killed:2", "blind:3 previous_once:1", "param:1 param_once:0", "no_network:3 no_network_broken:2", "hung:2", "previous_blind:3 previous_effects:3", "foreign_subsystem:1", "blind_once:0 effects:3 effects_once:0", "wrong_root:1 empty_root:1", "foreign_intersection:1 extra_attribute:1 new_field:0", "one_type:1 verdict:1", "new_section:0 html_sums:3"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set +e
+          python3 tests/release_scan/scan.py --release 1.30.1 --baseline no --out first > first.txt 2>&1 || cat first.txt
+          bad=0
+          python3 tests/release_scan/scan.py --release 1.30.1 --baseline 1.30.0 --out nobase > log.txt 2>&1; code=$?
+          echo "=== прошлый выпуск без программ: код $code, ждали 3"; tail -3 log.txt | cut -c1-260; [ $code = 3 ] || bad=1
+          for x in ${{ matrix.cases }}; do case=${x%%:*}; want=${x#*:}
+            rm -rf out; s=$(date +%s); python3 try/broken.py $case . > log.txt 2>&1; code=$?
+            [ $code = $want ] || bad=1
+            echo "=== $case: код $code, ждали $want, $(( $(date +%s) - s )) с"
+            grep -vE '^ +(ошибка|мелочь|улучшение)!? ' log.txt | cut -c1-260 | head -30
+            f=$(ls out/*/map.html 2>/dev/null | head -1)
+            if [ $want = 3 ]; then grep -c '"gaps":\["' "$f" && grep "^Проверено не всё" $(dirname $f)/summary.txt | cut -c1-260 || { echo "причины нет на карте или в сводке"; bad=1; }; fi
+            case $case in blind|effects) grep -q "отвалилось 0, новые сбои 0" $(dirname $f)/summary.txt && ! grep -qE "^  отвалилось|выпуск не останавливает" $(dirname $f)/summary.txt || { echo "самопроверка названа отвалившейся"; bad=1; } ;; esac
+          done
+          exit $bad

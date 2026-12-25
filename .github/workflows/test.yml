@@ -4,6 +4,7 @@ name: Tests
 # При выпуске те же тесты обязательны, см. release.yml и release-scan.yml.
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
