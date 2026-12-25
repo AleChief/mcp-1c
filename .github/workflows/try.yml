@@ -5,55 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: {go-version: "1.27.4", cache: true}
-      - run: go test ./cmd/mcp-1c/ -run 'Workflow'
-      - run: CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=v1.31.0" -o dist/mcp-1c-linux-amd64 ./cmd/mcp-1c/
-      - uses: actions/upload-artifact@v4
-        with: {name: build-linux-amd64, path: dist/, retention-days: 1}
-  scan:
-    needs: build
-    uses: ./.github/workflows/release-scan.yml
-    with:
-      artifact: build-linux-amd64
-  publish:
-    needs: [build, scan]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with: {pattern: "build-*", path: dist/, merge-multiple: true}
-      - run: ls -lh dist/
-  same:
-    strategy:
-      fail-fast: false
-      matrix: {os: [ubuntu-latest, windows-latest, macos-latest]}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.12"}
-      - shell: bash
-        env: {PYTHONUTF8: "1"}
-        run: |
-          S=tests/release_scan/scan.py
-          python $S --release 1.30.1 --baseline no --out first || echo "code $?"
-          for n in 1 2 3; do
-            python $S --release 1.30.1 --baseline first/1.30.1/report.json --out same$n | grep -E "^Версия|отвалилось|Не прошло|Проверено" || true
-            echo "code ${PIPESTATUS[0]}"
-          done
-      - uses: actions/upload-artifact@v4
-        with: {name: "same-${{ matrix.os }}", path: "first/1.30.1", retention-days: 3}
-  prev:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 tests/release_scan/scan.py --release 1.30.1 --baseline 1.25.1 --out prev; echo "code $?"
-  verify:
-    needs: build
+  facts:
     strategy:
       fail-fast: false
       matrix: {os: [ubuntu-latest, windows-latest]}
@@ -64,10 +16,7 @@ jobs:
         with: {python-version: "3.12"}
       - uses: actions/setup-go@v5
         with: {go-version: "1.27.4", cache: true}
-      - run: go build -ldflags "-X main.version=v1.31.0" -o mcp-1c-main.exe ./cmd/mcp-1c/
+      - run: go build -o mcp-1c-main.exe ./cmd/mcp-1c/
       - shell: bash
         env: {PYTHONUTF8: "1"}
-        run: python tmp_map/verify.py --release 1.30.1 --also 1.25.1 main=./mcp-1c-main.exe
-      - shell: bash
-        env: {PYTHONUTF8: "1"}
-        run: for n in E01 E02 E03 E04 E05 E07 E08 E09 E10 E11 E12 E13 E15 U01 U02 U03 U04 U05 U06 U07 U08 U09 U11 U12 U16; do python tmp_map/verify.py $n --binary ./mcp-1c-main.exe; done
+        run: python tmp_map/facts.py 1.30.1 ./mcp-1c-main.exe
