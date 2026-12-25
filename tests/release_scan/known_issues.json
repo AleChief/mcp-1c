@@ -1,0 +1,10 @@
+[
+  {"url": "https://github.com/feenlace/mcp-1c/issues/136", "title": "search_code отбрасывает неизвестные параметры", "checks": ["search_code.unknown_param"]},
+  {"url": "https://github.com/feenlace/mcp-1c/issues/137", "title": "get_form_structure берёт первую форму по алфавиту, а не основную", "checks": ["get_form_structure.default_form"]},
+  {"url": "https://github.com/feenlace/mcp-1c/issues/138", "title": "Без базы инструменты не подсказывают metadata_summary", "checks": ["offline.*"]},
+  {"url": "https://github.com/feenlace/mcp-1c/issues/139", "title": "search_code smart показывает строку, где слово внутри другого", "checks": ["search_code.smart.line"]},
+  {"url": "https://github.com/feenlace/mcp-1c/issues/140", "title": "search_code печатает соседние строки целиком", "checks": ["search_code.context.size"]},
+  {"url": "https://github.com/feenlace/mcp-1c/issues/141", "title": "Подсказки ведут к инструментам, которые без базы отказывают", "checks": ["prompts.*.offline"]},
+  {"url": "https://github.com/feenlace/mcp-1c/issues/142", "title": "Состав большой подсистемы отдаётся целиком", "checks": ["metadata_summary.subsystem.paging"]},
+  {"url": "https://github.com/feenlace/mcp-1c/issues/143", "title": "metadata_summary не подсказывает объект по синониму", "checks": ["metadata_summary.name.synonym"]}
+]
