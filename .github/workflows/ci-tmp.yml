@@ -1,0 +1,34 @@
+name: ci-tmp
+on:
+  push:
+    branches: ["ci/case-variants"]
+permissions:
+  contents: read
+jobs:
+  with-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: go vet ./... && test -z "$(gofmt -l dump/metadata_summary_selection_test.go cmd/mcp-1c/version_bounds_test.go)" && go test ./... -race
+  before-and-after:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - shell: bash
+        run: |
+          set +e; new=$PWD; old=$PWD/../old; git worktree add -q --detach $old HEAD~3 || exit 1
+          (cd $old && go test ./dump/ -run TestMetadataSummaryObjectCaseVariantsAreAmbiguous); echo "=== неоднозначное имя без правки: код $?, ждали 1"
+          for v in old new; do
+            (cd ${!v} && go test -race -c -o /tmp/$v.test ./cmd/mcp-1c) || exit 1
+            (cd ${!v}/cmd/mcp-1c && seq 40 | xargs -P 8 -I{} sh -c "/tmp/$v.test -test.run '^TestVersionProbe_OversizedAnswerCannotRollTheLog\$' > /tmp/$v-{}.log 2>&1; echo \$?" | sort | uniq -c > /tmp/$v.txt)
+            echo "=== длинный ответ, $v: 40 запусков по 8 сразу, коды:"; cat /tmp/$v.txt; grep -h -A3 -- '--- FAIL' /tmp/$v-*.log | cut -c1-260 | head -4
+          done
+          ! grep -q ' 1$' /tmp/new.txt
