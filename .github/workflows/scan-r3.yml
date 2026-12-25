@@ -5,8 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  tests:
-    uses: ./.github/workflows/test.yml
   builds:
     strategy:
       fail-fast: false
@@ -36,4 +34,12 @@ jobs:
           cp $R without.json
           python3 tests/release_scan/scan.py --binary ./mcp-1c --source $src --baseline without.json --out scan > log.txt 2>&1; code=$?
           echo "=== с --source против отчёта без него: код $code, ждали 0"; show log.txt; [ $code = 0 ] || bad=1
+          python3 - with.json <<'P'
+          import json, sys
+          r = json.load(open(sys.argv[1], encoding="utf-8"))
+          known = ("уже описано",)
+          for c in r["checks"]:
+              if c["status"] == "fail" and c["sev"] in ("crit", "major") or c["status"] == "fail" and "эталон" in str(c.get("title")) + str(c.get("cause")):
+                  print("ПОДРОБНО", json.dumps({k: c.get(k) for k in ("id", "title", "cause", "call", "expected", "actual")}, ensure_ascii=False)[:3000])
+          P
           exit $bad
