@@ -1,0 +1,54 @@
+name: Scan main 8509
+on:
+  push:
+    branches: [ci/scan-main-8509]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: {python: ["3.9", "3.12", "3.14"]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.python }}"}
+      - run: python -m unittest discover tests/release_scan
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27.4", cache: true}
+      - run: go vet ./... && go test ./...
+  scan:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: new, os: ubuntu-latest}
+          - {name: new, os: windows-latest}
+          - {name: old, os: ubuntu-latest}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27.4", cache: true}
+      - shell: bash
+        env: {PYTHONUTF8: "1"}
+        run: |
+          set +e
+          X=; [ "$RUNNER_OS" = Windows ] && X=.exe
+          CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=v1.31.0" -o "mcp-1c$X" ./cmd/mcp-1c/ || exit 1
+          [ ${{ matrix.name }} = new ] || git checkout -q 8509ee4adbd88ad82baae4322c2ff015c5786fe1 -- tests/release_scan
+          P=python3; [ "$RUNNER_OS" = Windows ] && P=python
+          show() { cut -c1-420 "$1" | head -120; }
+          t=$SECONDS; $P tests/release_scan/scan.py --binary ./mcp-1c$X --source . --baseline 1.30.1 --out scan > log.txt 2>&1; code=$?
+          echo "=== ${{ matrix.name }}: main против 1.30.1: код $code, $((SECONDS-t)) с"; show log.txt
+          bad=0; [ ${{ matrix.name }} = old ] || [ $code = 0 ] || bad=1
+          R=scan/1.31.0-local/report.json; cp $R with.json
+          $P tests/release_scan/scan.py --binary ./mcp-1c$X --source . --baseline with.json --out scan > log.txt 2>&1; code=$?
+          echo "=== main против своего отчёта: код $code, ждали 0"; show log.txt; [ $code = 0 ] || bad=1
+          exit $bad
