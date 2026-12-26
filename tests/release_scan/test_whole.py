@@ -46,7 +46,7 @@ def untold(want: Any) -> Any:
     """Ответ без необязательных сведений."""
     if isinstance(want, dict):
         return {k: untold(v) for k, v in want.items() if not isinstance(v, truth.Maybe)}
-    return [untold(v) for v in want] if isinstance(want, list) else want
+    return [untold(v) for v in want if not isinstance(v, truth.Maybe)] if isinstance(want, list) else want
 
 
 class Whole(unittest.TestCase):
@@ -58,7 +58,7 @@ class Whole(unittest.TestCase):
         count = 0
         for got in spoiled(full):
             count += 1
-            self.assertTrue(truth.gaps(got, want), got)
+            self.assertTrue(truth.gaps(got, want) or truth.silent(got, want), got)
         self.assertGreater(count, 5)
 
     def test_every_summary(self) -> None:
@@ -374,8 +374,6 @@ class Sweep(unittest.TestCase):
             for text in (c["text"].rstrip() + "\nНетТакой\n", c["text"].rstrip() + "\n- НетТакой (корень: Продажи)\n", *(c["text"].replace(x, y, 1) for x in re.findall(r"^- .*$", c["text"], re.M)[:1] for y in (x[2:], x.split(" (")[0][2:]))):
                 with self.subTest(args=c["args"], stand=c["stand"], text=text[-80:]):
                     self.assertTrue(self.failed({**c, "text": text}))
-            empty = "(0)" in c["text"]    # почему показывать нечего, можно сказать любыми словами, а рядом со списком непонятного быть не должно
-            self.assertEqual(not self.failed({**c, "text": c["text"].rstrip() + "\nЭто новое пояснение словами.\n"}), empty, c["args"])
 
     def test_other_case_of_a_subsystem(self) -> None:
         """Имя в другом регистре программа может понять. Верный ответ тогда не ошибка, чужой - ошибка."""

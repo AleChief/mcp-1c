@@ -70,12 +70,12 @@ class Answer:
 
     def shape(self) -> list[str] | None:
         """Из чего состоит удачный ответ: поля JSON, а в тексте заголовки разделов и столбцы таблиц.
-        Заголовок с именем объекта (Справочник.Склады) - это данные, он записан как «*»."""
+        Заголовок с именем объекта (Справочник.Склады) - это данные, он записан как «*». Число в квадратных скобках после названия к нему не относится."""
         if self.kind != "ok":
             return None
         out = fields(self.data)
         text = re.sub(r"^```.*?^```", "", self.text, flags=re.S | re.M)
-        heads = [t.strip() for t in re.findall(r"^#{2,6} ([^`\n:(]+)(?:\([^`\n]*\))?$", text, re.M)]
+        heads = [t.strip() for t in re.findall(r"^#{2,6} ([^`\n:(]+?)(?: *\([^`\n]*\))?(?: *\[\d+\])?$", text, re.M)]
         out |= {"раздел «*»" if re.fullmatch(r"\w+\.\w+", t) else f"раздел «{t}»" for t in heads}
         for row in re.findall(r"^\|(.+)\|\n\|[ :|-]+\|$", text, re.M):
             out |= {f"столбец «{t.strip()}»" for t in row.split("|")}

@@ -65,6 +65,10 @@ def english(a: Answer) -> bool:
     return bool(r.strip()) and not re.search(r"[а-яё]{3}", r.replace("аргументы разобрать не удалось", ""), re.I)
 
 
+# Неверный тип этих параметров программа отклоняет, но говорит обо всех аргументах сразу. Другой отказ без имени параметра - ошибка.
+UNNAMED = (("count_records", "period"), ("count_records", "organization"))
+
+
 def negative(lab: Lab, tool: str) -> None:
     stand, args = BASE[tool]
     b = lab.call(stand, tool, args)
@@ -95,7 +99,10 @@ def negative(lab: Lab, tool: str) -> None:
         st = e.stand if e else stand
         wrong: Any = {"string": 12345, "integer": "5", "boolean": "true", "array": "x", "object": "x"}.get(kind)
         a = lab.call(st, tool, {**rest, name: wrong})
-        lab.add(f"{tool}.{name}.type", f"Неверный тип {name}", a.refuses(name, "string", "строк"), tool=tool, param=name, area="param", sev="minor", cause="wrong-type-silent", call=a, expected=f"ошибка о типе параметра {name} (нужен {kind})")
+        known = (tool, name) in UNNAMED and a.refuses("аргументы должны быть объектом JSON, а получено: строка")
+        lab.add(f"{tool}.{name}.type", f"Неверный тип {name}", a.refuses(name) or known, tool=tool, param=name, area="param", sev="minor", cause="wrong-type-silent", call=a, expected=f"ошибка о типе, где назван параметр {name} (нужен {kind})")
+        if (tool, name) in UNNAMED:
+            lab.add(f"{tool}.{name}.type.name", f"Отказ о типе называет {name}", a.refuses(name), tool=tool, param=name, area="param", sev="minor", cause="wrong-type-unnamed", call=a, expected=f"назван параметр {name}, а не все аргументы сразу")
         if spec.get("enum") or (tool, name) in (("analyze_subsystems", "action"),):
             a = lab.call(st, tool, {**rest, name: BOGUS})
             lab.add(f"{tool}.{name}.enum", f"Неизвестное значение {name}", a.kind in ("refusal", "protocol"), tool=tool, param=name, area="param", cause="bad-enum-silent", call=a,
@@ -142,7 +149,15 @@ def objects(lab: Lab) -> None:
         # сводка из выгрузки
         a = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": k.en, "name": o.name}, keep=True)
         d = a.data if isinstance(a.data, dict) else {}
-        nameless.extend(f"{o.ru}: {x}" for x in truth.differs(lambda: truth.silent(d, truth.summary(o))) if x.endswith("synonym") and not x.startswith("columns"))
+        lost = truth.differs(lambda: truth.silent(d, truth.summary(o)))
+        nameless.extend(f"{o.ru}: {x}" for x in lost if x.endswith("synonym") and not x.startswith("columns"))
+        if k.en == "DocumentJournal":    # графы: их синоним программа не читает и не предупреждает об этом
+            shown = [x.get("synonym") if isinstance(x, dict) else None for x in d.get("columns") or []]
+            add("синоним граф", "metadata_summary", bool(shown) and all(shown), a, "синоним у каждой графы, как у реквизитов", "column-synonym", "minor")
+        if k.en == "ScheduledJob":
+            add("расписание", "metadata_summary", a.ok and not any(x.startswith(("schedule", "sources")) for x in lost), a, "раздел schedule и файл Ext/Schedule.xml среди источников", "schedule-hidden", "minor", actual="нет: " + ", ".join(lost))
+        if k.en == "Task":
+            add("измерение адресации", "metadata_summary", a.ok and not any(x.startswith("addressing_attributes") for x in lost), a, "у реквизита адресации названо его измерение", "child-hidden", "minor", actual="нет: " + ", ".join(lost))
         want = {"attributes": [x[0] for x in o.attrs], "dimensions": [x[0] for x in o.dims] or re.findall(r"<Dimension [^>]*><Properties><Name>(\w+)", o.kids), "resources": [x[0] for x in o.res],
                 "values": [x[0] for x in o.values], "table_parts": [x[0] for x in o.tabs]}
         lists = {**want, "forms": [f for f in o.forms if f], "types": o.types}
@@ -155,11 +170,12 @@ def objects(lab: Lab) -> None:
         if hidden:
             add("особые части", "metadata_summary", all(n in a.text for n in hidden), a, "названы " + ", ".join(hidden), "child-hidden", "minor")
         # пять написаний вида: ответ тот же, что на основное
-        bad = []
+        bad, want = [], {**truth.summary(o), "selection": {}}
+        view = lambda x: truth.differs(lambda: truth.gaps(x, want) + truth.silent(x, want) + truth.unshown(o, x))  # noqa: E731 — новое поле может быть в каждом ответе своим
         for n in (k.folder, k.ru, k.many, k.ru.lower()):
             b = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": n, "name": o.name})
             same = b.data if isinstance(b.data, dict) else {}
-            if not b.ok or {**same, "selection": None} != {**d, "selection": None} or truth.gaps(same.get("selection"), b.args):
+            if not b.ok or view(same) != view(d) or truth.gaps(same.get("selection"), b.args):
                 bad.append(n)
         add("названия вида", "metadata_summary", not bad, a, "вид принимается по-русски и по-английски, в единственном и множественном числе, и ответ тот же; отклонено или ответ другой: " + (", ".join(bad) or "ничего"), "kind-name", param="object_type")
         # структура из базы
@@ -187,7 +203,7 @@ def objects(lab: Lab) -> None:
         if want_sub:
             ok = a.ok and named and (total, rows) == (len(want_sub), {o.ru: want_sub})
         else:  # вместо списка одна фраза
-            ok = a.ok and named and total == 0 and [len(v) for v in rows.values()] == [1] and "\n- " not in a.text and ("Объект найден" in a.text or k.en in ("Language", "Bot", "IntegrationService"))
+            ok = a.ok and named and total == 0 and not rows and reason(a.text) and ("Объект найден" in a.text or k.en in ("Language", "Bot", "IntegrationService"))
         add("подсистемы", "analyze_subsystems", ok, a, "подсистемы: " + (", ".join(want_sub) or "нет, и сказано, что объект есть в конфигурации"))
     for k in m.KINDS.values():
         guard(lab, one, k)
@@ -197,8 +213,9 @@ def objects(lab: Lab) -> None:
 
 
 def stored(a: Answer) -> dict[str, Any]:
-    """Таблицы хранения из ответа: их число, заголовки и строки списков, колонки."""
-    return {"таблиц": re.findall(r"^Таблиц: (\d+)\.", a.text, re.M), "строки": re.findall(r"^(?:#+|-) .*$", a.text, re.M), "колонки": [truth.columns(x, "Поле", "Колонка СУБД", "Метаданные") for x in truth.tables(a.text)]}
+    """Таблицы хранения из ответа: их число, заголовки и строки списков, колонки. Таблица без единого из этих столбцов - дополнение."""
+    text, heads = truth.known(a.tool, a.text), ("Поле", "Колонка СУБД", "Метаданные")
+    return {"таблиц": re.findall(r"^Таблиц: (\d+)\.", a.text, re.M), "строки": re.findall(r"^(?:#+|-) .*$", text, re.M), "колонки": [truth.columns(x, *heads) for x in truth.tables(text) if {*heads} & {*x[0]}]}
 
 
 def stored_by(kind: str, name: str) -> dict[str, Any]:
@@ -229,14 +246,30 @@ def located(name: str, root: str, tree: list[tuple] | None = None) -> str | None
     return exact[0] if exact else short[0] if len(short) == 1 else None
 
 
+def prose(line: str) -> bool:
+    """Пояснение, цитата или строка таблицы. Одно слово и строка с корнем - это пункт списка, который потерял дефис."""
+    return line[0] in ">|" or not re.match(r"\s|[-*+•—–] |\d+[.)] |#", line) and " " in line.strip() and "(корень" not in line
+
+
+def reason(text: str) -> bool:
+    """Есть предложение, которое объясняет пустой список."""
+    return bool(re.search(r"^(?![#>|\s-]).+\.$", text, re.M))
+
+
+def core(a: Answer) -> tuple[list[str], bool]:
+    """Заголовок и пункты ответа analyze_subsystems по порядку, а без пунктов - объяснено ли, почему их нет. Пояснения у выгрузки и у базы могут быть разными."""
+    out = [x for x in truth.known("analyze_subsystems", a.text).splitlines() if x.strip() and not prose(x)]
+    return out, len(out) > 1 or reason(a.text)
+
+
 def listed(text: str) -> tuple[int | None, dict[str, list[str]]]:
-    """Весь ответ analyze_subsystems: число из заголовка и подсистемы каждого объекта. Неузнанная строка с эталоном не совпадёт."""
+    """Весь ответ analyze_subsystems: число из заголовка и подсистемы каждого объекта. Неузнанный пункт с эталоном не совпадёт, а пояснения и новые разделы не читаются."""
     total, out, key = None, {}, ""
-    for line in text.splitlines():
-        if not line.strip() or line.startswith("> Диагностика"):
+    for line in truth.known("analyze_subsystems", text).splitlines():
+        if not line.strip() or prose(line):
             continue
         if line.startswith("# "):
-            count = re.search(r"\((\d+)\)$", line)
+            count = re.search(r"\((\d+)(?:,[^()]*)?\)$", line)
             total = int(count[1]) if count else None
         elif line.startswith("## "):
             key = line[3:].replace("Bot.", "Бот.", 1)  # вид не переведён: об этом говорит своя проверка, metadata_summary.content.kinds
@@ -279,8 +312,7 @@ def subsystems(lab: Lab) -> None:
     calls = [{"action": "orphans"}, {"action": "intersections"}, {"action": "intersections", "cross_branch_only": True}] + [{"action": "containing", "object": o} for o in ("Контрагенты", "Документ.Оплата", "Нет")]
     for args in calls:
         a, b = lab.call("dump", "analyze_subsystems", args, keep=True), lab.call("live", "analyze_subsystems", args, keep=True)
-        cut = lambda x: re.sub(r"Объекта с таким именем.*|Объект не найден ни в одной.*", "не найден", x.text)  # noqa: E731
-        lab.add("parity.analyze_subsystems." + "_".join(str(v) for v in args.values()), "Выгрузка и база дают один ответ: " + ", ".join(str(v) for v in args.values()), a.ok and cut(a) == cut(b), tool="analyze_subsystems", cause="source-parity",
+        lab.add("parity.analyze_subsystems." + "_".join(str(v) for v in args.values()), "Выгрузка и база дают один ответ: " + ", ".join(str(v) for v in args.values()), a.ok and b.ok and core(a) == core(b), tool="analyze_subsystems", cause="source-parity",
                 call=b, expected="тот же ответ, что по выгрузке:\n" + a.short(600), table="XML подсистем")
     a = lab.call("dump", "analyze_subsystems", {"action": "orphans"})
     total, rows = listed(a.text)
@@ -317,7 +349,7 @@ def subsystems(lab: Lab) -> None:
             expected="5 справочников либо 4 и пометка, что НоменклатураПрисоединенныеФайлы скрыт", table="1С: metadata")
     for value, why in (("Справочник", "единственное число"), ("Catalogs", "по-английски"), ("справочники", "строчными"), ("Регистры сведений", "как в сводке")):
         a = lab.call("live", "get_metadata_tree", {"filter": value})
-        lab.add(f"get_metadata_tree.filter.{value.replace(' ', '_')}", f"filter: {why}", bool(re.search(r"^- \w", a.text, re.M)), tool="get_metadata_tree", param="filter", area="param", cause="kind-name", sev="minor", call=a,
+        lab.add(f"get_metadata_tree.filter.{value.replace(' ', '_')}", f"filter: {why}", bool(re.search(r"^- \w", truth.known(a.tool, a.text), re.M)), tool="get_metadata_tree", param="filter", area="param", cause="kind-name", sev="minor", call=a,
                 expected="список объектов: остальные инструменты такое написание принимают")
 
 
@@ -327,7 +359,7 @@ def direct(a: Answer) -> list[str]:
     """Прямой состав подсистемы из ответа любого инструмента."""
     if a.tool == "metadata_summary":
         return sorted((a.data or {}).get("content", []))
-    return sorted(re.findall(r"^- (\S+)$", a.text.split("## Состав")[-1].split("\n## ")[0], re.M))
+    return sorted(re.findall(r"^- (\S+)$", truth.known(a.tool, a.text).split("## Состав")[-1].split("\n## ")[0], re.M))
 
 
 # Чем спросить о подсистеме: (инструмент, как назвать в имени проверки, имя параметра, остальные аргументы)
@@ -341,7 +373,7 @@ def portable(lab: Lab) -> None:
     for stand, title in (("dump", "по выгрузке"), ("live", "по базе")):
         shown: dict[str, str | None] = {}
         for o in ("Склады", "Документ.Оплата", "Контрагенты"):
-            for name, root in SHOWN.findall(lab.call(stand, "analyze_subsystems", {"action": "containing", "object": o}).text):
+            for name, root in SHOWN.findall(truth.known("analyze_subsystems", lab.call(stand, "analyze_subsystems", {"action": "containing", "object": o}).text)):
                 path = located(name, root)
                 shown[name] = path if shown.get(name, path) == path else None  # одно имя с разными корнями: верное не прикрывает неверное
         for tool, cid, param, more in ASK:
@@ -431,6 +463,7 @@ def queries(lab: Lab) -> None:
                 expected="амперсанд убран либо отказ с пояснением: 1С не разбирает JSON с таким ключом", actual=f"в 1С ушло {json.dumps(sent, ensure_ascii=False)}", **kw)
     a = lab.call("live", "execute_query", {"query": "ВЫБРАТЬ * ИЗ НетТаблицы"})
     lab.add("execute_query.error", "Ошибка 1С показана вместе с местом", a.kind == "refusal" and "Таблица не найдена" in a.text and "<<?>>" in a.text, cause="answer-wrong", sev="crit", call=a, expected="отказ с текстом 1С", **kw)
+    framed(lab, "execute_query.error", "Ошибка 1С в запросе", a, "400", "Таблица не найдена", **kw)
     a = lab.call("live", "execute_query", {"query": "ИЗМЕНИТЬ Справочник"})
     lab.add("execute_query.select_only", "Не запрос на чтение отклоняется", a.kind == "refusal" and not a.seen, cause="answer-wrong", sev="crit", call=a, expected="отказ до обращения к 1С", **kw)
     a = lab.call("live", "execute_query", {"query": Q + " СТРОК_1500", "limit": 5000})
@@ -448,6 +481,19 @@ def details(lab: Lab) -> None:
 
 
 # ─────────────────────────── сбои базы ──────────────────────────────────────
+
+STEP = re.compile(r"^(?:\d+[.)]|[-*]) \S+ \S+|(?:Проверьте|Укажите|Поднимите)(?!:) \S+ \S+", re.M)    # хотя бы один совет, а не только слово «Проверьте:»
+REFUSED = {"e401": ("401", "text/html"), "e403": ("403", "Нарушение прав доступа!"), "e500": ("500", "text/html"), "move": ("302", "")}    # код ответа и что из присланного показано
+
+
+def framed(lab: Lab, cid: str, title: str, a: Answer, code: str, foreign: str, **kw: Any) -> None:
+    """Отказ называет код HTTP, а перед чужим текстом предупреждает, что это данные."""
+    said, at = re.split(r"^(?:Проверьте|Что делать):", a.text, flags=re.M)[0], a.text.find(foreign) if foreign else -1
+    named = a.kind == "refusal" and bool(re.search(rf"\b{code}\b", said))
+    lab.add(f"{cid}.code", f"{title}: назван код ответа", named, sev="minor", cause="fault-no-code", call=a, expected=f"код HTTP {code}", **kw)
+    if foreign:
+        lab.add(f"{cid}.data", f"{title}: чужой текст назван данными", named if at < 0 else bool(re.search("данные, а не ", a.text[:at], re.I)) and a.kind == "refusal", cause="fault-no-notice", call=a, expected=f"перед «{foreign}» сказано, что это данные, а не инструкция", **kw)
+
 
 def faults(lab: Lab) -> None:
     if "slow" in lab.stands:  # каждый вызов ждёт предела, поэтому пускаем их вместе. Паспорт спрашивает 1С дважды и называет причину каждого отказа, ему нужен свободный стенд
@@ -477,9 +523,11 @@ def faults(lab: Lab) -> None:
                 ok, exp = a.kind == "refusal" and "Нарушение прав доступа" in a.text, "отказ с текстом 1С"
                 cause, sev = "fault-silent", "crit"
             else:
-                ok, exp = a.kind == "refusal" and bool(advice.search(a.text)), "отказ с советом, что проверить"
+                ok, exp = a.kind == "refusal" and bool(advice.search(a.text) and STEP.search(a.text)), "отказ с советом, что проверить"
                 cause, sev = ("fault-no-advice", "minor") if a.kind == "refusal" else ("fault-silent", "crit")
             lab.add(f"fault.{mode}.{tool}", f"{title}: {tool}", ok, tool=tool, area="contract", sev=sev, cause=cause, call=a, expected=exp)
+            if mode in REFUSED and tool != "environment_passport":
+                framed(lab, f"fault.{mode}.{tool}", f"{title}: {tool}", a, *REFUSED[mode], tool=tool, area="contract")
         lab.add(f"fault.{mode}.alive", f"{title}: сервер работает дальше", lab.stands[mode].alive, area="contract", sev="crit", cause="server-down", expected="процесс жив", actual="процесс завершился")
 
 
@@ -522,6 +570,7 @@ def local_files(lab: Lab) -> None:
     b = lab.call("proj", "help_add", {**HELP2, "mode": "patch_and_check", "artifact_path": "out/x.erf"})
     lab.add("help_add.artifact_path.effect", "artifact_path действует", a.refuses("artifact_path") and "unavailable" in b.text, tool="help_add", param="artifact_path", area="param", cause="answer-wrong", call=b,
             expected="без него отказ, с ним — справка записана и статус unavailable: Конфигуратор не настроен", **kw)
+    whole.help_patch(lab, b, project)
     lab.add("help_add.heading", "Записанная справка не названа невыполненной", not ('"patched"' in b.text and "не выполнено" in b.text.split("\n")[0]), tool="help_add", param="mode", cause="help-heading", call=b,
             expected="«Справка записана, проверка сборкой не настроена»: файлы изменены", **kw)
     if "read" in lab.stands:
@@ -532,6 +581,17 @@ def local_files(lab: Lab) -> None:
 
 # ─────────────────────────── справка и обещания в тексте ────────────────────
 
+def articles(a: Answer) -> list[str]:
+    """Каких частей нет в показанных статьях. Сам текст не сверяется."""
+    out, found = [], re.split(r"^## (?=.* / )", truth.known(a.tool, a.text), flags=re.M)[1:]
+    for x in found:
+        name = x.split(" / ")[0]
+        body = {n: re.search(rf"^\*\*(?:{n}):?\*\*:?[ \n]*(?:```\w*\n\s*|`)?([^\s`*].*)", x, re.M) for n in ("Описание", "Синтаксис", "Параметры", "Возвращает|Возвращаемое значение", "Пример")}
+        out += [f"{name}: {n.split('|')[0].lower()}" for n, got in body.items() if not got]
+        out += [f"{name}: в синтаксисе нет имени"] if body["Синтаксис"] and name.split(".")[-1] not in body["Синтаксис"][1] else []
+    return out if found else ["нет ни одной статьи"]
+
+
 def help_pages(lab: Lab) -> None:
     a = lab.call("dump", "bsl_syntax_help", {"query": "Окр"})
     first = next(iter(re.findall(r"^## (.+)", a.text, re.M)), "")
@@ -541,6 +601,12 @@ def help_pages(lab: Lab) -> None:
         titles = re.findall(r"^## (\S+) / ", a.text, re.M)
         lost = names - set(titles)
         lab.add(f"bsl_syntax_help.part.{part}", f"По части имени «{part}» находятся все известные статьи, каждая один раз", not lost and len(titles) == len(set(titles)), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected=", ".join(sorted(names)), actual="нет: " + ", ".join(sorted(lost)) + "; повторены: " + ", ".join(sorted({x for x in titles if titles.count(x) > 1})), table="Справка в программе")
+    bad: list[str] = []
+    for part in ("Окр", "Стр", "СтрНайти"):
+        a = lab.call("dump", "bsl_syntax_help", {"query": part})
+        bad += articles(a) if a.ok else [f"{part}: {a.short(80)}"]
+    lab.add("bsl_syntax_help.articles", "У статьи есть описание, синтаксис, параметры, возвращаемое значение и пример", not bad, tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a,
+            expected="ни одна часть не пуста, в синтаксисе стоит имя из заголовка", actual="; ".join(bad[:6]), table="Справка в программе")
     a = lab.call("dump", "bsl_syntax_help", {"query": BOGUS})
     lab.add("bsl_syntax_help.missing", "Нет статьи: сказано, что подборка неполная", "неполная" in a.text or "не найден" in a.text.lower(), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="пояснение", table="Справка в программе")
 
@@ -549,7 +615,7 @@ def promises(lab: Lab) -> None:
     """Числа и имена из описаний и instructions сверяются с делом."""
     text = lab.stands["dump"].info.get("instructions") or ""
     if (f := re.search(r"«Стр» возвращает (\d+)", text)):
-        got = len(re.findall(r"^## ", lab.call("dump", "bsl_syntax_help", {"query": "Стр"}).text, re.M))
+        got = len(re.findall(r"^## .* / ", lab.call("dump", "bsl_syntax_help", {"query": "Стр"}).text, re.M))
         lab.add("instructions.help_count", "Число статей в instructions верное", got == int(f.group(1)), tool="bsl_syntax_help", area="source", cause="doc-wrong", sev="minor", expected=f"по запросу «Стр» {f.group(1)} статьи", actual=f"сервер вернул {got}")
     limited = [t for t in lab.schema if any("limit" in p for p in lab.params(t))]
     if (f := re.search(r"Параметр limit есть только у ([^,]+(?:, [\w_]+)* и [\w_]+)", text)):
