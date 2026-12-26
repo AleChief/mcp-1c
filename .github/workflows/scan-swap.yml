@@ -1,0 +1,35 @@
+name: Scan swap
+on:
+  push:
+    branches: [ci/scan-swap]
+permissions:
+  contents: read
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 try/mutants.py
+  swap:
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        case: ["row_repeat:1", "row_foreign:1", "row_smart:1", "closed:1", "method_foreign:1", "method_repeat:1", "method_none:1", "method_word:1", "closed_action:1", "closed_all:0", "filter_lost:1", "smart_lost:1", "count_zero:1", "storage_empty:1", "ext_orphans:1", "ext_summary:1", "smart_limit:1", "ext_none:1", "smart_twice:1", "page_first:1", "page_tip:1", "page_rows:1", "smart_count:1", "other_forms:1", "help_twice:1", "side_twice:1", "edit_count:1", "smart_five:1", "patterns_lost:1"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - shell: bash
+        run: |
+          set +e
+          x=${{ matrix.case }}; case=${x%%:*}; want=${x#*:}
+          for code in now before; do
+            dir=.; [ $code = now ] || { git worktree add -q --detach ../old 0a1d7eb706849d49f6d6e9d52db8fb74391091b0; dir=../old; }
+            rm -rf first out
+            python3 $dir/tests/release_scan/scan.py --release 1.30.1 --baseline no --out first > first.txt 2>&1 || cat first.txt
+            s=$(date +%s); python3 try/broken.py $case $dir > log.txt 2>&1; got=$?
+            echo "=== $case, код $code: $got, $(( $(date +%s) - s )) с, подмен $(grep -c '^подменено' log.txt)"; grep -vE '^ +(ошибка|мелочь|улучшение)!? |^подменено' log.txt | cut -c1-300 | head -14
+            [ $code = now ] && res=$got
+          done
+          [ $res = $want ]
