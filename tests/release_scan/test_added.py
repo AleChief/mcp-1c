@@ -310,6 +310,18 @@ class Help(unittest.TestCase):
                 checks.promises(lab)
             self.assertEqual(ask(lambda s, tool, a: text, step)["instructions.help_count"], want)  # noqa: B023
 
+    def test_tools_with_a_limit(self) -> None:
+        """limit назван ровно у тех, у кого он есть; предел с другим именем назван отдельно."""
+        schema = {"execute_query": {"limit": 1}, "search_code": {"limit": 1}, "get_event_log": {"limit": 1}, "metadata_summary": {"predefined_limit": 1}, "form_patterns": {}}
+        said = "Параметр limit есть только у execute_query, search_code и get_event_log, и задаёт он число результатов."
+        for text, change, want in ((said + " Ещё predefined_limit.", {}, "pass"), (said, {}, "fail"), (said + " Ещё predefined_limit.", {"form_patterns": {"limit": 1}}, "fail"),
+                                   (said + " Ещё predefined_limit.", {"search_code": {}}, "fail")):
+            lab = Lab(None, [])  # type: ignore[arg-type]
+            lab.stands["dump"] = SimpleNamespace(info={"instructions": text}, request=lambda *a: {})
+            lab.schema = {t: {"name": t, "inputSchema": {"type": "object", "properties": p}} for t, p in {**schema, **change}.items()}
+            checks.promises(lab)
+            self.assertEqual({c["id"]: c["status"] for c in lab.checks}["instructions.limit"], want, (text, change))
+
     def test_patch_and_check(self) -> None:
         """Справка записана, а Конфигуратора нет: ответ - отказ, но пути, размеры и хеши в нём сверяются с диском."""
         for args, mode, kind in ((HELP, "patch", "ok"), (HELP2, "patch_and_check", "refusal")):
