@@ -502,6 +502,14 @@ def call_key(stand: str, tool: str, args: Any) -> tuple[str, str, str]:
     return stand, tool, json.dumps(args, ensure_ascii=False, sort_keys=True)
 
 
+def meant(a: Answer) -> Answer:
+    """Тот же ответ без пустых строк и неположительных пределов в аргументах: для программы это то же, что без них, и эталон считается так же."""
+    if not isinstance(a.args, dict):
+        return a
+    args = {k: v for k, v in a.args.items() if v != "" and not (k == "limit" and isinstance(v, int) and v <= 0)}
+    return Answer(a.stand, a.tool, args, {"kind": a.kind, "text": a.text, "ms": a.ms}, a.seen)
+
+
 def run(lab: Lab) -> None:
     right = {call_key(c["stand"], c["call"]["tool"], c["call"]["args"]) for c in lab.checks if c["status"] == "pass" and c.get("stand")}
     for a in list(lab.calls.values()):
@@ -512,7 +520,7 @@ def run(lab: Lab) -> None:
             if call_key(a.stand, a.tool, a.args) not in right and not no_category(a):
                 lab.refused.append(cid(a))
             continue
-        diff = truth.differs(lambda: truth.gaps(got(a), want(a)))  # noqa: B023 - вызывается сразу
+        diff = truth.differs(lambda: truth.gaps(got(meant(a)), want(meant(a))))  # noqa: B023 - вызывается сразу
         lab.add(cid(a), "Каждая запись ответа верна", not diff, tool=a.tool, cause="answer-wrong", sev="crit", call=a, table=source, expected="записи совпадают с эталоном: ничего лишнего, повторного, пропущенного и чужого",
                 actual="; ".join(diff[:4]))
     masked = [a for a in lab.calls.values() if a.ok and re.search(r"\\u00(?:26|3c|3e)", a.text, re.I)]
@@ -528,7 +536,7 @@ def run(lab: Lab) -> None:
             every.setdefault((a.stand, mode), []).append(a)
     for stand, mode in sorted({(s, x) for s in ("dump", "rnd") for x in ("smart", "exact", "regex")} | set(every)):
         found = every.get((stand, mode), [])
-        bad = [(a, x) for a in found for x in ([f"отказ: {a.short(120)}"] if not a.ok else (strange_methods if mode == "all_of" else strange)(a, dumps()[stand]))]
-        bad += shuffled([a for a in found if a.ok]) if mode in ("exact", "regex") else []
+        bad = [(a, x) for a in found for x in ([f"отказ: {a.short(120)}"] if not a.ok else (strange_methods if mode == "all_of" else strange)(meant(a), dumps()[stand]))]
+        bad += shuffled([meant(a) for a in found if a.ok]) if mode in ("exact", "regex") else []
         lab.add(f"search_code.every.{stand}.{mode}", "Имя модуля, номер строки и фрагмент верны во всех ответах поиска", bool(found) and not bad, tool="search_code", param="query", area="index", cause="answer-wrong",
                 sev="crit", call=bad[0][0] if bad else found[0] if found else None, table="Индекс кода", expected="имя соответствует файлу, искомое стоит в названной строке, фрагмент дословный", actual="; ".join(x for _, x in bad[:4]))

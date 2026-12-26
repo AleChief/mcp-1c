@@ -1,0 +1,11 @@
+name: Release scan
+on:
+  push:
+    branches: [ci/scan-demo]
+permissions:
+  contents: read
+jobs:
+  scan:
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      artifact: ""
