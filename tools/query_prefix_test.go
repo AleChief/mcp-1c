@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -335,5 +336,107 @@ func TestQueryPrefixParity_RuneSafeTruncation(t *testing.T) {
 				t.Errorf("server called=%v, verdict says %v (handler err=%v)", gotCalled, r.accepted, handlerErr)
 			}
 		})
+	}
+}
+
+func TestQueryLeadingCommentsAndParameterNames(t *testing.T) {
+	tr := &queryReferenceTransport{status: 200, response: `{"columns":["Matched"],"rows":[[1]],"total":1}`}
+	client := onec.NewClient("http://example.test", "", "")
+	client.HTTPClient.Transport = tr
+	handler := NewQueryHandler(client)
+	call := func(query, name string) (*mcp.CallToolResult, error) {
+		t.Helper()
+		args, err := json.Marshal(map[string]any{"query": query, "parameters": map[string]any{name: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handler(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: args},
+		})
+	}
+	for _, q := range []string{"// only", "// before update\r\n UPDATE X", "// before block\n /* block */ SELECT 1"} {
+		res, err := call(q, "Склад")
+		if got := failureText(t, res, err); err != nil || !strings.Contains(got, queryNotSelectMsg) {
+			t.Errorf("wanted read-only refusal: %s", got)
+		}
+	}
+	for _, name := range []string{"", "&Склад", "Мой Склад", "Склад\u00a0", "Склад\t2"} {
+		res, err := call("SELECT &Склад", name)
+		if got := failureText(t, res, err); err != nil || !strings.Contains(got, "&Склад") || !strings.Contains(got, "ключ Склад") {
+			t.Errorf("wanted a parameter-name tool error: %s", got)
+		}
+	}
+	if tr.calls != 0 {
+		t.Fatalf("%d invalid requests reached transport", tr.calls)
+	}
+	for i, keyword := range []string{"ВЫБРАТЬ", "select"} {
+		q := keyword + " \"// keep\" AS Значение, &Склад_2 // keep too\nГДЕ 1 = 1"
+		res, err := call("\r\n  // first\r\n \n // second\n   "+q+"  ", "Склад_2")
+		if err != nil || res == nil || res.IsError || tr.calls != i+1 {
+			t.Fatalf("valid query failed: %v, %v, calls=%d", res, err, tr.calls)
+		}
+		var body onec.QueryRequest
+		if err := json.Unmarshal([]byte(tr.body), &body); err != nil || body.Query != q || body.Parameters["Склад_2"] != float64(1) {
+			t.Errorf("unexpected query text or parameters: %s", tr.body)
+		}
+	}
+}
+
+// TestQueryParameterNamesFromPR168 checks that valid names and values reach 1C unchanged.
+func TestQueryParameterNamesFromPR168(t *testing.T) {
+	tr := &queryReferenceTransport{status: 200, response: `{"columns":["П"],"rows":[["x"]],"total":1,"references":[]}`}
+	client := onec.NewClient("http://example.test", "", "")
+	client.HTTPClient.Transport = tr
+	handler := NewQueryHandler(client)
+	reference := map[string]any{"catalog_name": "Склады", "uuid": "3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11"}
+	for _, name := range []string{"_Склад", "Ё"} {
+		for _, value := range []any{1, reference} {
+			args, err := json.Marshal(map[string]any{"query": "ВЫБРАТЬ 1", "parameters": map[string]any{name: value}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := tr.calls
+			res, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: args}})
+			if err != nil || res == nil || res.IsError || tr.calls != before+1 {
+				t.Fatalf("parameter %q: result=%v err=%v calls=%d", name, res, err, tr.calls-before)
+			}
+			var body onec.QueryRequest
+			if err := json.Unmarshal([]byte(tr.body), &body); err != nil {
+				t.Fatal(err)
+			}
+			want := value
+			if _, ok := value.(int); ok {
+				want = float64(1)
+			}
+			if len(body.Parameters) != 1 || !reflect.DeepEqual(body.Parameters[name], want) {
+				t.Errorf("parameter %q: got %#v, want %#v", name, body.Parameters, want)
+			}
+		}
+	}
+}
+
+// TestQueryLeadingCommentAdjacentExpressionFromPR168 checks the exact request after removing a leading comment.
+func TestQueryLeadingCommentAdjacentExpressionFromPR168(t *testing.T) {
+	tr := &queryReferenceTransport{status: 200, response: `{"columns":["П"],"rows":[["x"]],"total":1}`}
+	client := onec.NewClient("http://example.test", "", "")
+	client.HTTPClient.Transport = tr
+	handler := NewQueryHandler(client)
+	for _, query := range []string{`ВЫБРАТЬ(1) КАК Поле`, `ВЫБРАТЬ"текст" КАК Поле`} {
+		args, err := json.Marshal(map[string]any{"query": "// комментарий\n" + query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := tr.calls
+		res, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: args}})
+		if err != nil || res == nil || res.IsError || tr.calls != before+1 {
+			t.Fatalf("query %q: result=%v err=%v calls=%d", query, res, err, tr.calls-before)
+		}
+		var body onec.QueryRequest
+		if err := json.Unmarshal([]byte(tr.body), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Query != query || body.Limit != 100 || body.Parameters != nil {
+			t.Errorf("query %q: unexpected body %s", query, tr.body)
+		}
 	}
 }

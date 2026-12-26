@@ -351,37 +351,14 @@ func isQueryBodyFault(detail string) bool {
 	return false
 }
 
-// remedyQueryBodyRejected is what a body fault gets instead.
-//
-// It asserts what this side can actually establish. NewQueryHandler builds the
-// body itself, refuses an empty query before any request is made, and sends the
-// trimmed text, so "there was no query in the body" is not something the caller
-// can have caused and not something rewriting the query can fix: what arrived is
-// not what was sent.
-//
-// The mechanism named first is the one that is grounded rather than imagined.
-// net/http redirectBehavior answers a 301, 302 or 303 by repeating the request
-// as GET with includeBody false, so a POST body is dropped outright, and
-// onec.Client follows a redirect that stays inside the configured origin. A web
-// server that normalises a path with a redirect therefore delivers /query with
-// no body at all, which is exactly "query is required".
-//
-// Customer-facing RU: no тире.
-const remedyQueryBodyRejected = "Так отвечает расширение, когда в теле запроса нет пригодного " +
-	"текста запроса. Отправляет тело этот инструмент, пустой запрос он отклоняет у себя и до 1С " +
-	"не доводит, поэтому переписывать запрос бесполезно: до расширения доехало не то, что было " +
-	"отправлено.\n\n" +
-	"Проверьте:\n" +
-	"1. Перенаправления на пути к публикации. По кодам 301, 302 и 303 запрос повторяется методом " +
-	"GET и тело POST при этом теряется целиком, а перенаправление в пределах заданного адреса " +
-	"клиент проходит молча. Так выглядит веб-сервер, который поправляет путь: лишний слэш, " +
-	"регистр, добавленный или убранный завершающий слэш.\n" +
-	"2. Адрес подключения. Укажите конечный адрес публикации, тот, на который веб-сервер " +
-	"уводит, чтобы перенаправления не было вовсе.\n" +
-	"3. Промежуточные звенья: прокси, брандмауэр приложений или шлюз могут обрезать тело POST " +
-	"или изменить его.\n" +
-	"4. Текст ошибки выше. «query is required» означает, что тело дошло без запроса, остальные " +
-	"три означают, что оно дошло изменённым.\n"
+const remedyQueryParameterNames = "Проверьте текст ошибки выше. Если ошибка связана с чтением JSON, проверьте имена параметров. Например, для &Склад в запросе укажите в parameters ключ Склад."
+
+const remedyQueryBodyRejected = "1С не смогла прочитать тело запроса или принять его поля. " + remedyQueryParameterNames + "\n\n" +
+	"Если имена верны, проверьте, нет ли перенаправлений на пути к публикации. При ответе 301, 302 или 303 клиент повторяет запрос методом GET без тела POST. Укажите конечный адрес публикации и проверьте, не меняет ли тело запроса прокси или шлюз."
+
+const queryDateArrayInvalid = "invalid date_array query parameters"
+
+const remedyQueryDateArrayShape = "Проверьте, что каждый параметр с date_array содержит только это поле и непустой массив дат в формате YYYY-MM-DD или YYYY-MM-DDTHH:MM:SS."
 
 // Customer-facing RU: no тире.
 const queryMarkerHint = "Позицию, на которой разбор остановился, 1С отмечает вставкой `<<?>>`.\n"
@@ -557,7 +534,7 @@ const remedyFormDumpOnlyNoDump = "Сервер запущен без флага 
 const lineFormDumpOnlyReason = "Причина `%s`: %s"
 
 // formNotFoundStatus is the status the extension answers when it cannot resolve
-// the object a form was asked for.
+// the object a form was asked for, and when it cannot choose a form of that object.
 //
 // It is 404 for a whole CLASS of metadata and not only for a misspelt name, and
 // that class is what remedyFormNotFound exists to name.
@@ -598,6 +575,35 @@ const remedyFormNotFound = "Так отвечает расширение, ког
 	"файла, минуя расширение: укажите вид объекта как ОбщаяФорма или CommonForm, а именем " +
 	"объекта имя самой формы. Состав элементов, команды, обработчики и сводка динамических " +
 	"списков берутся оттуда же.\n"
+
+// formMissingDetail opens the refusal both handlers build when they chose no form; the
+// external data processor continues it with a sentence of its own.
+const formMissingDetail = "Form not found"
+
+// remedyFormNotChosen is what formMissingDetail gets instead of
+// remedyFormNotFound. The handler hides why it chose nothing: the object may have no
+// forms, reading them may have failed, and a short name of a subsystem may be ambiguous.
+// So the text states neither that the object is missing nor that it has no forms.
+// IT NAMES NO TOOL, for the reason given on remedyFormNotFound.
+//
+// Customer-facing RU: no тире.
+const remedyFormNotChosen = "1С не смогла выбрать форму объекта. Такое бывает, если у объекта " +
+	"нет собственных форм.\n\n" +
+	"Если форма у объекта должна быть, проверьте, что подключена нужная база и что изменения " +
+	"конфигурации в ней применены."
+
+// remedyFormOnlyInDump follows remedyFormNotChosen when no dump was read.
+//
+// Customer-facing RU: no тире.
+const remedyFormOnlyInDump = "Форму, которая есть только в выгрузке конфигурации, сервер " +
+	"читает при запуске с флагом `--dump`."
+
+// lineNoFormFileInDump replaces lineDumpLegReason when the dump gave no form either:
+// the text of dumpReasonNotFound advises to check the name, and the name may be right.
+//
+// Customer-facing RU: no тире.
+const lineNoFormFileInDump = "В выгрузке не найден файл Form.xml для формы этого объекта, причина `%s`. " +
+	"Если форма у объекта должна быть, проверьте полноту выгрузки конфигурации, указанной в `--dump`."
 
 // remedyDenialEnvelope ASSERTS NO CAUSE, and that is the whole of its design.
 //
@@ -956,6 +962,8 @@ func renderFailure(heading string, err error) string {
 	var unknown *epf.UnknownOutcome
 	var dumpOnly *formDumpOnlyRefusal
 	var opening *indexOpening
+	var kindFailure objectKindFailure
+	hasKindFailure := errors.As(err, &kindFailure)
 	switch {
 	case errors.As(err, &opening):
 		p.add(opening.Error())
@@ -973,7 +981,7 @@ func renderFailure(heading string, err error) string {
 				break
 			}
 		}
-		p.add(fmt.Sprintf(lineFormDumpOnlyReason, dumpOnly.reason.code(), dumpLegReasonText[dumpOnly.reason]))
+		p.add(fmt.Sprintf(lineFormDumpOnlyReason, dumpOnly.reason.code(), dumpOnly.reason.explanation(dumpOnly.requested)))
 	case errors.As(err, &we):
 		if we.EarlierDeadline {
 			p.add(fmt.Sprintf("Истёк более ранний срок ожидания вызывающей стороны или сервера (%s). Проверьте срок вызова и `--request-timeout` / `MCP_1C_REQUEST_TIMEOUT`.", we.Budget))
@@ -986,7 +994,8 @@ func renderFailure(heading string, err error) string {
 			p.add("Ожидание не отменяет уже начатую операцию в 1С.")
 		}
 	case errors.As(err, &se):
-		renderStatusError(&p, heading, se)
+		var unsupported queryDateArrayUnsupported
+		renderStatusError(&p, heading, se, errors.As(err, &unsupported))
 	case errors.As(err, &te):
 		// errors.Is(context.DeadlineExceeded) and NOT net.Error.Timeout(): a
 		// system ETIMEDOUT reports Timeout() true, so keying on it would
@@ -1012,7 +1021,7 @@ func renderFailure(heading string, err error) string {
 		addQuoted(&p, captionNetwork, errText(te.Err))
 		if deadline {
 			p.add(remedyOwnDeadline)
-		} else {
+		} else if kindFailure.epfAdvice == "" {
 			p.connectionAdvice(te.Source, unreachableAdvice(heading))
 		}
 	case errors.As(err, &re):
@@ -1022,6 +1031,21 @@ func renderFailure(heading string, err error) string {
 	default:
 		p.add(lineGeneric)
 		addQuoted(&p, captionCause, errText(err))
+		var decode *onec.DecodeError
+		if errors.As(err, &decode) && decode.StartsWithMarkup {
+			p.connectionAdvice(decode.Source, "Вместо JSON могла прийти страница HTML. Проверьте, что адрес ведёт к HTTP-сервису 1С, например https://server/base/hs/mcp-1c. Проверьте также перенаправления на страницу входа или веб-клиент.")
+		}
+	}
+
+	if hasKindFailure {
+		if kindFailure.epfAdvice != "" {
+			p.add(kindFailure.epfAdvice)
+		} else {
+			p.add("Возможно, обработчик 1С не поддерживает этот вид объекта. Проверьте object_type и object_name. В описании object_type перечислены виды, которые поддерживает стандартный обработчик.")
+		}
+		if kindFailure.xmlKind {
+			p.add("Если подключена XML-выгрузка через --dump или --project-root, вызовите metadata_summary с kind=object и тем же object_type. Имя из object_name передайте в name.")
+		}
 	}
 
 	var referenceFailure queryReferenceFailure
@@ -1034,14 +1058,20 @@ func renderFailure(heading string, err error) string {
 	// because the 1C side is what the heading is about and the dump is the
 	// fallback that also failed; a reader needs the first answer first.
 	var dlf *dumpLegFailure
-	if errors.As(err, &dlf) {
-		p.add(fmt.Sprintf(lineDumpLegReason, dlf.reason.code(), dumpLegReasonText[dlf.reason]))
+	notChosen := isFormNotChosen(heading, se)
+	switch {
+	case errors.As(err, &dlf) && notChosen && dlf.reason == dumpReasonNotFound:
+		p.add(fmt.Sprintf(lineNoFormFileInDump, dlf.reason.code()))
+	case dlf != nil:
+		p.add(fmt.Sprintf(lineDumpLegReason, dlf.reason.code(), dlf.reason.explanation(dlf.requested)))
+	case notChosen:
+		p.add(remedyFormOnlyInDump)
 	}
 	return p.String()
 }
 
 // renderStatusError handles the one class that can carry text from the far side.
-func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
+func renderStatusError(p *paragraphs, heading string, se *onec.StatusError, dateArrayUnsupported bool) {
 	// A redirect status is the one non-200 that means "the client refused to go
 	// on", not "the publication answered badly", so the publication remedy would
 	// send the operator looking in the wrong place. Nothing from the far side is
@@ -1157,27 +1187,42 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 		// True on both branches and for the same reason: a body fault is refused
 		// before Выполнить is reached, and a query rejection is refused by it.
 		p.add(queryReadOnlyReassurance)
-		if remedy := queryReferenceRemedy(se.Detail); remedy != "" {
-			p.add(remedy)
-		} else if isQueryBodyFault(se.Detail) {
+		referenceRemedy := queryReferenceRemedy(se.Detail)
+		switch {
+		case dateArrayUnsupported:
+			p.add("Похоже, обработчик 1С не поддерживает date_array. " + queryDateArrayAdvice(se.Source))
+		case se.StatusCode == 400 && se.Detail == queryDateArrayInvalid:
+			p.add(remedyQueryDateArrayShape)
+		case referenceRemedy != "":
+			p.add(referenceRemedy)
+		case isQueryBodyFault(se.Detail):
 			if se.Source == onec.BaseEPF {
-				p.add("Обработка EPF не получила пригодный текст запроса. Проверьте версию обработки и текст ошибки выше.")
+				p.add("Обработка EPF не смогла прочитать тело запроса или принять его поля. " + remedyQueryParameterNames)
 			} else {
 				p.connectionAdvice(se.Source, remedyQueryBodyRejected)
 			}
-		} else {
+		default:
 			p.add(remedyQueryRejected)
 		}
 	}
-	// Keyed on the heading AND the status, like the event-log branch above and
-	// unlike it in one respect: this endpoint answers 404 for exactly one cause,
-	// an object it could not resolve, so the status alone identifies it and no
-	// second test on the detail is needed. Extension envelope only: a foreign 404
-	// has no established author, and asserting a cause for it is the defect
-	// remedyForeignBody was rewritten to stop committing.
+	// Keyed on the heading AND the status, like the event-log branch above. This
+	// endpoint answers 404 for two causes, an object it could not resolve and a
+	// form it could not choose, and the detail tells them apart. Extension envelope
+	// only: a foreign 404 has no established author, and asserting a cause for it is
+	// the defect remedyForeignBody was rewritten to stop committing.
 	if heading == headingForm && se.StatusCode == formNotFoundStatus {
-		p.add(remedyFormNotFound)
+		if isFormNotChosen(heading, se) {
+			p.add(remedyFormNotChosen)
+		} else {
+			p.add(remedyFormNotFound)
+		}
 	}
+}
+
+// isFormNotChosen reports that the extension answered that it chose no form.
+func isFormNotChosen(heading string, se *onec.StatusError) bool {
+	return se != nil && heading == headingForm && se.StatusCode == formNotFoundStatus &&
+		se.BodyKind == onec.BodyKindExtension && strings.HasPrefix(se.Detail, formMissingDetail)
 }
 
 // isRedirectStatus forwards to onec.IsRedirectStatus.

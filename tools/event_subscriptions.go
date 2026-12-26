@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 
@@ -20,22 +19,20 @@ func FindEventSubscriptionsTool() *mcp.Tool {
 }
 
 func NewFindEventSubscriptionsHandler(root string) mcp.ToolHandler {
+	known := schemaArguments(FindEventSubscriptionsTool())
 	return WithToolErrors("Подписки на события не получены", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var selection dump.EventSubscriptionSelection
-		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&selection); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeKnownArguments(req.Params.Arguments, known, &selection); err != nil {
+			return nil, InvalidParams(err)
 		}
 		result, err := dump.ReadEventSubscriptions(ctx, root, selection)
 		if err != nil {
 			return nil, err
 		}
-		data, _ := json.MarshalIndent(result, "", "  ")
 		heading := "# Подписки на события по объекту\n\nИсточник: XML-выгрузка.\n\n"
 		if !result.Complete {
 			heading += "**Внимание: результат неполный.** count учитывает только подтверждённые совпадения. Следуйте рекомендациям из warnings и повторите вызов.\n\n"
 		}
-		return textResult(heading + "```json\n" + string(data) + "\n```"), nil
+		return textResult(heading + "```json\n" + readableJSON(result) + "\n```"), nil
 	})
 }

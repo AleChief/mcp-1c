@@ -129,23 +129,27 @@ type FormStructure struct {
 
 // FormElement represents an element on a 1C form.
 type FormElement struct {
-	Name     string        `json:"name"`
-	Type     string        `json:"type"`
-	Title    string        `json:"title,omitempty"`
-	DataPath string        `json:"dataPath,omitempty"`
-	Events   []FormHandler `json:"events,omitempty"`
+	Name        string        `json:"name"`
+	Type        string        `json:"type"`
+	Title       string        `json:"title,omitempty"`
+	DataPath    string        `json:"dataPath,omitempty"`
+	CommandName string        `json:"-"`
+	ParentName  string        `json:"-"`
+	Events      []FormHandler `json:"events,omitempty"`
 }
 
 // FormCommand represents a form command.
 type FormCommand struct {
-	Name   string `json:"name"`
-	Action string `json:"action"`
+	Name     string `json:"name"`
+	Action   string `json:"action"`
+	CallType string `json:"callType,omitempty"`
 }
 
 // FormHandler represents an event handler on a form.
 type FormHandler struct {
-	Event   string `json:"event"`
-	Handler string `json:"handler"`
+	Event    string `json:"event"`
+	Handler  string `json:"handler"`
+	CallType string `json:"-"`
 }
 
 // ValidateQueryRequest is the request body for the validate-query endpoint.

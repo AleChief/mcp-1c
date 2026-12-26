@@ -85,7 +85,7 @@ func TestMetadataSummaryObjectCaseVariantsAreAmbiguous(t *testing.T) {
 	}
 	writeSummarySelectionXML(t, root, second, summarySelectionObjectXML("Catalog", "currencies"))
 	selection := MetadataSelection{Kind: "object", ObjectType: "Catalog", Name: "Currencies"}
-	if _, err := ReadMetadataSummary(t.Context(), root, selection); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+	if _, err := ReadMetadataSummary(t.Context(), root, selection); err == nil || !strings.Contains(err.Error(), "не удалось однозначно определить объект") {
 		t.Fatalf("two descriptors for an exact-case request must be ambiguous, got %v", err)
 	}
 }
@@ -206,12 +206,14 @@ func TestMetadataSummarySubsystemCanonicalAlternatives(t *testing.T) {
 		return ReadMetadataSummary(t.Context(), root, MetadataSelection{Kind: "subsystem", Name: name})
 	}
 	parentName, childName := "Подсистема.Administration", "Подсистема.Administration.Administration"
+	const ambiguous = "Значению name соответствует несколько подсистем. Сверьте полный путь нужной подсистемы с XML-выгрузкой."
+	const choose = " Если подходящий путь есть в списке, передайте его в name.\n"
 	for _, tc := range []struct{ name, want string }{
-		{"Absent", "selected subsystem was not found"},
-		{"Administration", "selected subsystem is ambiguous. Choose one of " + parentName + ", " + childName},
-		{"Repeated", "selected subsystem is ambiguous"},
-		{"Shadowed", "selected subsystem is ambiguous. Choose one of Подсистема.Shadowed"},
-		{"Подсистема.Operations.Shadowed", "selected subsystem is ambiguous"},
+		{"Absent", errSubsystemNotFound.Error()},
+		{"Administration", ambiguous + choose + parentName + ", " + childName},
+		{"Repeated", ambiguous},
+		{"Shadowed", ambiguous + choose + "Подсистема.Shadowed"},
+		{"Подсистема.Operations.Shadowed", ambiguous},
 	} {
 		if _, err := selectSubsystem(tc.name); err == nil || err.Error() != tc.want {
 			t.Errorf("select %q returned %v, want %q", tc.name, err, tc.want)

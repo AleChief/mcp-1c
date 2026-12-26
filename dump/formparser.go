@@ -175,10 +175,12 @@ type FormDynamicList struct {
 
 // FormElementInfo represents a parsed form element.
 type FormElementInfo struct {
-	Name     string
-	Type     string // XML element tag name (InputField, Table, etc.)
-	Title    string
-	DataPath string
+	Name        string
+	Type        string // XML element tag name (InputField, Table, etc.)
+	Title       string
+	DataPath    string
+	CommandName string
+	ParentName  string // Nearest named element in the flattened list.
 	// Events lists this element's own direct <Events> handlers (e.g. an
 	// InputField's OnChange, a Table's OnActivateRow). Handlers belonging
 	// to nested ChildItems are attached to their own elements, not propagated
@@ -188,16 +190,22 @@ type FormElementInfo struct {
 	Events []FormHandlerInfo
 }
 
-// FormCommandInfo represents a parsed form command.
+// FormCommandInfo represents one action of a parsed form command. A command of an
+// extension form may have several and then takes several entries in a row; a command
+// without an action takes one.
 type FormCommandInfo struct {
 	Name   string
 	Action string
+	// CallType is the attribute of an action added by an extension: Before, After or
+	// Override. It is empty for an ordinary command.
+	CallType string
 }
 
 // FormHandlerInfo represents a parsed form event handler.
 type FormHandlerInfo struct {
-	Event   string
-	Handler string
+	Event    string
+	Handler  string
+	CallType string
 }
 
 // objectTypeToDumpDir is defined in metadata_types.go and maps 1C object type
@@ -392,6 +400,67 @@ var maxFormFileBytes int64 = 128 << 20
 // symlinked Form.xml is neither read NOR listed, so the return value cannot serve
 // as an existence oracle for paths outside the dump.
 func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, error) {
+	return findFormFiles(dumpDir, objectType, objectName, "", nil)
+}
+
+// FormFiles describes the XML selection and the cause of an absent XML form.
+type FormFiles struct {
+	XML           map[string]string
+	HasBinaryForm bool
+	dumpDir       string
+	extensionName string
+}
+
+// ExtensionFor returns the extension name only when the selected XML comes
+// through ordinary directories of the known source.
+func (f FormFiles) ExtensionFor(formName string) string {
+	path, exists := f.XML[formName]
+	if f.extensionName == "" || !exists || dumpDirIsNonDir(f.dumpDir) {
+		return ""
+	}
+	rel, err := filepath.Rel(f.dumpDir, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	root, err := os.OpenRoot(f.dumpDir)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	if !ordinaryFormDir(root, filepath.Dir(rel)) {
+		return ""
+	}
+	info, err := root.Lstat(rel)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return f.extensionName
+}
+
+// Check each directory before looking through it. Legacy XML lookup may cross
+// an internal link, which supplies a form but cannot establish its provenance.
+func ordinaryFormDir(root *os.Root, dir string) bool {
+	if dir == "." {
+		return true
+	}
+	if !filepath.IsLocal(dir) || !ordinaryFormDir(root, filepath.Dir(dir)) {
+		return false
+	}
+	info, err := root.Lstat(dir)
+	return err == nil && info.IsDir()
+}
+
+// LookupFormFiles selects XML like FindFormFiles. If no XML matches formName,
+// it checks for a binary form in the same source, or the dump root if XML
+// selected no source. With no formName this check is only for objects with no XML.
+func LookupFormFiles(dumpDir, objectType, objectName, formName string) (FormFiles, error) {
+	result := FormFiles{dumpDir: dumpDir}
+	files, err := findFormFiles(dumpDir, objectType, objectName, formName, &result)
+	result.XML = files
+	return result, err
+}
+
+func findFormFiles(dumpDir, objectType, objectName, formName string, details *FormFiles) (map[string]string, error) {
 	kind, known := appliedKind(objectType)
 	dirName := objectTypeToDumpDir[kind]
 	if !known {
@@ -464,6 +533,17 @@ func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, e
 
 	forms, err := findFormsAtRoot(root, dumpDir, "", dirName, objectName, commonForm)
 	if err != nil || len(forms) != 0 {
+		if err == nil && details != nil {
+			verdict, name, _ := manifestVerdictInRoot(root, ".", &extensionScanCost{})
+			if verdict == manifestExtension {
+				details.extensionName = name
+			}
+			if formName != "" {
+				if _, found := FormNamed(forms, formName); !found {
+					details.HasBinaryForm = hasBinaryForm(root, dirName, objectName, formName, commonForm)
+				}
+			}
+		}
 		return forms, err
 	}
 
@@ -482,6 +562,7 @@ func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, e
 	}
 	slices.Sort(prefixes)
 	var selected map[string]string
+	var selectedPrefix string
 	for _, prefix := range prefixes {
 		candidate, err := findFormsAtRoot(root, dumpDir, filepath.FromSlash(prefix), dirName, objectName, commonForm)
 		if err != nil {
@@ -494,8 +575,84 @@ func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, e
 			return nil, ErrFormExtensionUnresolved
 		}
 		selected = candidate
+		selectedPrefix = prefix
+	}
+	if details == nil {
+		return selected, nil
+	}
+	if len(selected) == 0 {
+		details.HasBinaryForm = hasBinaryForm(root, dirName, objectName, formName, commonForm)
+		return selected, nil
+	}
+	details.extensionName = layout.byDir[selectedPrefix]
+	if details.extensionName == "" {
+		details.extensionName = layout.byPrefix[selectedPrefix]
+	}
+	if formName != "" {
+		prefix := filepath.FromSlash(selectedPrefix)
+		if _, found := FormNamed(selected, formName); !found && ordinaryFormDir(root, prefix) {
+			source, err := root.OpenRoot(prefix)
+			if err == nil {
+				defer source.Close()
+				details.HasBinaryForm = hasBinaryForm(source, dirName, objectName, formName, commonForm)
+			}
+		}
 	}
 	return selected, nil
+}
+
+// hasBinaryForm only supplies a diagnosis. It neither opens binary contents
+// nor treats an unreadable or non-regular XML file as absent.
+func hasBinaryForm(root *os.Root, dirName, objectName, formName string, commonForm bool) bool {
+	if commonForm {
+		if formName != "" && !SameName(formName, objectName) {
+			return false
+		}
+		dirName = commonFormsDumpDir
+	}
+	if !ordinaryFormDir(root, dirName) {
+		return false
+	}
+	objectDir := objectDirInRoot(root, dirName, objectName, &extensionScanCost{})
+	info, err := root.Lstat(objectDir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	// Scope this probe to the object so an internal link cannot supply evidence
+	// from a different object, even if its target is also inside the dump.
+	object, err := root.OpenRoot(objectDir)
+	if err != nil {
+		return false
+	}
+	defer object.Close()
+
+	binaryOnly := func(dir string) bool {
+		if !ordinaryFormDir(object, dir) {
+			return false
+		}
+		if _, err := object.Lstat(filepath.Join(dir, "Form.xml")); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		info, err := object.Lstat(filepath.Join(dir, "Form.bin"))
+		return err == nil && info.Mode().IsRegular()
+	}
+	if commonForm {
+		return binaryOnly("Ext")
+	}
+	if !ordinaryFormDir(object, "Forms") {
+		return false
+	}
+	entries, err := readDirInRoot(object, "Forms")
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && (formName == "" || SameName(entry.Name(), formName)) &&
+			binaryOnly(filepath.Join("Forms", entry.Name(), "Ext")) {
+			return true
+		}
+	}
+	return false
 }
 
 func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string, commonForm bool) (map[string]string, error) {
@@ -876,7 +1033,7 @@ func parseFormXMLReader(r io.Reader, lang string) *FormInfo {
 				case "Events":
 					form.Handlers = parseEventsSection(decoder, &depth)
 				case "ChildItems":
-					form.Elements = append(form.Elements, parseChildItemsRecursive(decoder, &depth, lang)...)
+					form.Elements = append(form.Elements, parseChildItemsRecursive(decoder, &depth, lang, "")...)
 				case "Commands":
 					form.Commands = parseCommandsSection(decoder, &depth)
 				case "Attributes":
@@ -886,11 +1043,11 @@ func parseFormXMLReader(r io.Reader, lang string) *FormInfo {
 						// The form's own AutoCommandBar: the bar itself is not
 						// recorded, but its buttons are, the same as for a
 						// table's command bar in parseFormElement.
-						form.Elements = append(form.Elements, descendIntoChildItems(decoder, &depth, lang)...)
+						form.Elements = append(form.Elements, descendIntoChildItems(decoder, &depth, lang, "")...)
 					} else if isFormElementTag(local) {
 						// Form has a direct UI child without a <ChildItems>
 						// wrapper (rare but possible).
-						appendElement(&form.Elements, t, decoder, &depth, lang)
+						appendElement(&form.Elements, t, decoder, &depth, lang, "")
 					} else {
 						skipElement(decoder, &depth)
 					}
@@ -933,7 +1090,7 @@ func unknownElements(elements []FormElementInfo) []FormUnknownElement {
 // Transparent containers (e.g. AutoCommandBar) are not recorded themselves
 // but their nested ChildItems are descended into so buttons inside command
 // bars surface in the flat list.
-func parseChildItemsRecursive(decoder *xml.Decoder, depth *int, lang string) []FormElementInfo {
+func parseChildItemsRecursive(decoder *xml.Decoder, depth *int, lang, parentName string) []FormElementInfo {
 	var elements []FormElementInfo
 	sectionDepth := *depth
 
@@ -952,14 +1109,14 @@ func parseChildItemsRecursive(decoder *xml.Decoder, depth *int, lang string) []F
 			case isServiceElementTag(local):
 				skipElement(decoder, depth)
 			case isTransparentContainerTag(local):
-				elements = append(elements, descendIntoChildItems(decoder, depth, lang)...)
+				elements = append(elements, descendIntoChildItems(decoder, depth, lang, parentName)...)
 			case isFormElementTag(local):
-				appendElement(&elements, t, decoder, depth, lang)
+				appendElement(&elements, t, decoder, depth, lang, parentName)
 			default:
 				// Unknown tag inside ChildItems: record it under its raw tag
 				// rather than drop it, so the form is not shown smaller than it
 				// is. FormInfo.UnknownElements reports it separately.
-				appendElement(&elements, t, decoder, depth, lang)
+				appendElement(&elements, t, decoder, depth, lang, parentName)
 			}
 
 		case xml.EndElement:
@@ -976,7 +1133,7 @@ func parseChildItemsRecursive(decoder *xml.Decoder, depth *int, lang string) []F
 // surrounding element itself is not recorded. Used for transparent
 // containers such as AutoCommandBar where the wrapper is noise but its
 // inner buttons are meaningful.
-func descendIntoChildItems(decoder *xml.Decoder, depth *int, lang string) []FormElementInfo {
+func descendIntoChildItems(decoder *xml.Decoder, depth *int, lang, parentName string) []FormElementInfo {
 	var elements []FormElementInfo
 	containerDepth := *depth
 
@@ -990,7 +1147,7 @@ func descendIntoChildItems(decoder *xml.Decoder, depth *int, lang string) []Form
 		case xml.StartElement:
 			*depth++
 			if *depth == containerDepth+1 && t.Name.Local == "ChildItems" {
-				elements = append(elements, parseChildItemsRecursive(decoder, depth, lang)...)
+				elements = append(elements, parseChildItemsRecursive(decoder, depth, lang, parentName)...)
 			} else {
 				skipElement(decoder, depth)
 			}
@@ -1006,18 +1163,22 @@ func descendIntoChildItems(decoder *xml.Decoder, depth *int, lang string) []Form
 
 // appendElement parses one form element starting at its xml.StartElement and
 // appends it (plus any nested ChildItems descendants) into elements.
-func appendElement(elements *[]FormElementInfo, start xml.StartElement, decoder *xml.Decoder, depth *int, lang string) {
-	elem, nested := parseFormElement(decoder, start, depth, lang)
+func appendElement(elements *[]FormElementInfo, start xml.StartElement, decoder *xml.Decoder, depth *int, lang, parentName string) {
+	elem, nested := parseFormElement(decoder, start, depth, lang, parentName)
 	*elements = append(*elements, elem)
 	*elements = append(*elements, nested...)
 }
 
 // parseFormElement reads a single form element. It returns the element itself
 // plus any descendants found inside nested <ChildItems> blocks.
-func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int, lang string) (FormElementInfo, []FormElementInfo) {
+func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int, lang, parentName string) (FormElementInfo, []FormElementInfo) {
 	elem := FormElementInfo{
-		Type: start.Name.Local,
-		Name: attr(start, "name"),
+		Type:       start.Name.Local,
+		Name:       attr(start, "name"),
+		ParentName: parentName,
+	}
+	if elem.Name != "" {
+		parentName = elem.Name
 	}
 	var nested []FormElementInfo
 	elemDepth := *depth
@@ -1040,6 +1201,8 @@ func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int, 
 					elem.Title = readLocalizedString(decoder, depth, lang)
 				case local == "DataPath":
 					elem.DataPath = readName(decoder, depth)
+				case local == "CommandName" && elem.Type == "Button":
+					elem.CommandName = readName(decoder, depth)
 				case local == "Events":
 					// Element-level <Events> belong to this element only.
 					// Nested ChildItems will keep their own <Events> attached
@@ -1049,11 +1212,13 @@ func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int, 
 				case local == "ExtendedTooltip":
 					elem.Events = append(elem.Events, parseTooltipEvents(decoder, depth)...)
 				case local == "ChildItems":
-					nested = append(nested, parseChildItemsRecursive(decoder, depth, lang)...)
+					nested = append(nested, parseChildItemsRecursive(decoder, depth, lang, parentName)...)
+				case local == "Table" && elem.Type == "GanttChartField":
+					appendElement(&nested, t, decoder, depth, lang, parentName)
 				case isTransparentContainerTag(local):
 					// e.g. a Table containing <AutoCommandBar><ChildItems>...</ChildItems></AutoCommandBar>
 					// - surface its buttons in the flat list.
-					nested = append(nested, descendIntoChildItems(decoder, depth, lang)...)
+					nested = append(nested, descendIntoChildItems(decoder, depth, lang, parentName)...)
 				default:
 					skipElement(decoder, depth)
 				}
@@ -1349,7 +1514,7 @@ func xmlnsDeclaration(a xml.Attr) (string, bool) {
 
 // parseCommandsSection reads all commands from the top-level <Commands> block.
 // Each <Command name="X" id="Y"><Action>Z</Action></Command> becomes
-// FormCommandInfo{Name: "X", Action: "Z"}.
+// FormCommandInfo{Name: "X", Action: "Z"}, with one entry for every <Action>.
 func parseCommandsSection(decoder *xml.Decoder, depth *int) []FormCommandInfo {
 	var commands []FormCommandInfo
 	sectionDepth := *depth
@@ -1364,9 +1529,13 @@ func parseCommandsSection(decoder *xml.Decoder, depth *int) []FormCommandInfo {
 		case xml.StartElement:
 			*depth++
 			if t.Name.Local == "Command" {
-				cmd := parseFormCommand(decoder, t, depth)
-				if cmd.Name != "" {
-					commands = append(commands, cmd)
+				name := attr(t, "name")
+				actions := parseCommandActions(decoder, name, depth)
+				if len(actions) == 0 {
+					actions = []FormCommandInfo{{Name: name}}
+				}
+				if name != "" {
+					commands = append(commands, actions...)
 				}
 			} else {
 				skipElement(decoder, depth)
@@ -1381,23 +1550,25 @@ func parseCommandsSection(decoder *xml.Decoder, depth *int) []FormCommandInfo {
 	}
 }
 
-// parseFormCommand reads a single <Command> entry. The command name comes
-// from the "name" attribute; the action comes from the <Action> child text.
-func parseFormCommand(decoder *xml.Decoder, start xml.StartElement, depth *int) FormCommandInfo {
-	cmd := FormCommandInfo{Name: attr(start, "name")}
+// parseCommandActions reads the <Action> children of the <Command> called name, in the
+// order of the file.
+func parseCommandActions(decoder *xml.Decoder, name string, depth *int) []FormCommandInfo {
+	var actions []FormCommandInfo
 	cmdDepth := *depth
 
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return cmd
+			return actions
 		}
 
 		switch t := tok.(type) {
 		case xml.StartElement:
 			*depth++
 			if *depth == cmdDepth+1 && t.Name.Local == "Action" {
-				cmd.Action = readName(decoder, depth)
+				if action := readName(decoder, depth); action != "" {
+					actions = append(actions, FormCommandInfo{Name: name, Action: action, CallType: attr(t, "callType")})
+				}
 			} else {
 				skipElement(decoder, depth)
 			}
@@ -1405,7 +1576,7 @@ func parseFormCommand(decoder *xml.Decoder, start xml.StartElement, depth *int) 
 		case xml.EndElement:
 			*depth--
 			if *depth < cmdDepth {
-				return cmd
+				return actions
 			}
 		}
 	}
@@ -1429,8 +1600,9 @@ func parseEventsSection(decoder *xml.Decoder, depth *int) []FormHandlerInfo {
 			*depth++
 			if t.Name.Local == "Event" {
 				h := FormHandlerInfo{
-					Event:   attr(t, "name"),
-					Handler: readName(decoder, depth),
+					Event:    attr(t, "name"),
+					Handler:  readName(decoder, depth),
+					CallType: attr(t, "callType"),
 				}
 				if h.Event != "" && h.Handler != "" {
 					handlers = append(handlers, h)

@@ -344,10 +344,16 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		if c.publicationRoot != nil {
-			return &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase}
+		if c.publicationRoot == nil {
+			return c.statusError(resp, endpoint)
 		}
-		return c.statusError(resp, endpoint)
+		refusal := &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase}
+		// The mark decides whether another reading of a subsystem name is worth asking for.
+		// Every other refusal is told by its code and does not wait for the body.
+		if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(endpoint, subsystemEndpoint) {
+			refusal.ObjectNotFound = c.statusError(resp, endpoint).ObjectNotFound
+		}
+		return refusal
 	}
 
 	// Лимит размера ответа защищает от OOM на неожиданно больших ответах.
@@ -371,7 +377,7 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 	if counter.read > c.maxResponseSize {
 		return c.errResponseTooLarge()
 	}
-	return &DecodeError{Endpoint: endpoint, Err: decodeErr}
+	return &DecodeError{Endpoint: endpoint, Err: decodeErr, Source: c.baseSource, StartsWithMarkup: counter.firstByte == '<'}
 }
 
 // statusError строит *StatusError по ответу, отличному от 200.
@@ -384,11 +390,12 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 // Класс тела решается разбором, а не заголовком Content-Type: заголовок ставит
 // та сторона, а конверт расширения либо разбирается, либо нет.
 func (c *Client) statusError(resp *http.Response, endpoint string) *StatusError {
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
 	truncated := len(raw) > maxErrorBodyBytes
 	if truncated {
 		raw = raw[:maxErrorBodyBytes]
 	}
+	bodyBytes := len(raw)
 	raw = trimPartialRune(raw)
 
 	e := &StatusError{
@@ -404,6 +411,9 @@ func (c *Client) statusError(resp *http.Response, endpoint string) *StatusError 
 	}
 	if detail, kind, ok := extensionEnvelopeDetail(raw); ok {
 		e.BodyKind, e.Detail = kind, detail
+		// Trimmed bytes are omitted from diagnostics, but can invalidate the envelope.
+		e.ObjectNotFound = readErr == nil && !truncated && len(raw) == bodyBytes &&
+			resp.StatusCode == http.StatusNotFound && kind == BodyKindExtension && detail == objectNotFoundDetail
 	}
 	return e
 }
@@ -422,12 +432,20 @@ func (c *Client) errResponseTooLarge() error {
 
 // countingReader wraps a reader and counts the total number of bytes read.
 type countingReader struct {
-	r    io.Reader
-	read int64
+	r            io.Reader
+	read         int64
+	firstByte    byte
+	hasFirstByte bool
 }
 
 func (cr *countingReader) Read(p []byte) (int, error) {
 	n, err := cr.r.Read(p)
 	cr.read += int64(n)
+	if !cr.hasFirstByte {
+		if content := bytes.TrimLeft(p[:n], " \t\r\n"); len(content) > 0 {
+			cr.firstByte = content[0]
+			cr.hasFirstByte = true
+		}
+	}
 	return n, err
 }
