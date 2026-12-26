@@ -1,0 +1,48 @@
+name: Card before sending
+on:
+  push:
+    branches: [ci/scan-next]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {python: "3.9", os: ubuntu-22.04}
+          - {python: "3.12", os: ubuntu-latest}
+          - {python: "3.14", os: ubuntu-latest}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.python }}"}
+      - run: python -m unittest discover tests/release_scan
+  scan:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27.4", cache: true}
+      - shell: bash
+        env: {PYTHONUTF8: "1"}
+        run: |
+          set +e
+          X=; P=python3; [ "$RUNNER_OS" = Windows ] && X=.exe P=python
+          CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=v1.31.0" -o "mcp-1c$X" ./cmd/mcp-1c/ || exit 1
+          show() { cut -c1-420 "$1" | head -120; }
+          bad=0; t=$SECONDS; $P tests/release_scan/scan.py --binary ./mcp-1c$X --source . --baseline 1.30.1 --out scan > log.txt 2>&1; code=$?
+          echo "=== main против 1.30.1: код $code, $((SECONDS-t)) с"; show log.txt; [ $code = 0 ] || bad=1
+          R=scan/1.31.0-local/report.json; cp $R with.json
+          $P tests/release_scan/scan.py --binary ./mcp-1c$X --source . --baseline with.json --out scan > log.txt 2>&1; code=$?
+          echo "=== main против своего отчёта: код $code, ждали 0"; show log.txt; [ $code = 0 ] || bad=1
+          exit $bad
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: "scan-${{ matrix.os }}", path: scan}
